@@ -12,6 +12,7 @@ __version__ = "1.2"
 import sys
 import traceback
 from random import sample
+from cfg import config
 from lib import logger
 
 ###########
@@ -27,18 +28,19 @@ class Lotto(object):
     def __init__(self):
         # Set logger
         self.log = logger.get_timed_rotating_logger(
-            logger_name='Lotto',
-            log_dir_path='/Users/jamong/jamong_code/lotto/logs',
-            log_file_name='lotto_number.log',
-            backup_count=5,
-            log_level='info'
+            logger_name=config.LottoConfig.logger_name,
+            log_dir_path=config.LottoConfig.jamong_pro_log_dir_path,
+            # log_dir_path=config.LottoConfig.home_jamong_log_dir_path,
+            log_file_name=config.LottoConfig.log_file_name,
+            backup_count=config.LottoConfig.backup_count,
+            log_level=config.LottoConfig.log_level
         )
         self.exit_list = ['0', 'exit', 'quit', 'bye']
         self.auto_str = 'AUTO'
 
     def receiving_input(self):
-        # lotto_num = list(map(int, raw_input("번호를 입력하세요 (종료하려면 0을 입력하세요) : ").split()))
-        input_list = raw_input("번호를 입력하세요: ").strip().split(' ')
+        # lotto_num = list(map(int, raw_input("번호를 입력해 주세요 (종료하려면 0을 입력해 주세요) : ").split()))
+        input_list = raw_input("번호를 입력해 주세요: ").strip().split(' ')
         print('')
         for value in input_list:
             if value in self.exit_list:
@@ -117,7 +119,7 @@ class Lotto(object):
                 sys.exit(0)
             except ValueError:
                 print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@")
-                print("@        숫자가 아닌 문자가 포함되어 있습니다. 다시 입력해주세요.       @")
+                print("@        숫자가 아닌 문자가 포함되어 있습니다. 다시 입력해 주세요.       @")
                 print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n")
                 pass
             except Exception:
