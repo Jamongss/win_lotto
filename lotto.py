@@ -28,7 +28,7 @@ class Lotto(object):
         # Set logger
         self.log = logger.get_timed_rotating_logger(
             logger_name='Lotto',
-            log_dir_path='/home/jamong/test/study/Test/logs',
+            log_dir_path='/Users/jamong/jamong_code/lotto/logs',
             log_file_name='lotto_number.log',
             backup_count=5,
             log_level='info'
@@ -46,7 +46,7 @@ class Lotto(object):
                 print("#                         프로그램을 종료합니다                         #")
                 print("#########################################################################\n")
                 sys.exit(0)
-            elif value.upper() == self.auto_str:
+            elif value.upper() == self.auto_str or value == '':
                 input_list = []
         # 결과 값 return
         return input_list
@@ -91,8 +91,8 @@ class Lotto(object):
         # conf = config.LottoConfig
         self.log.info("[START] Lotto number generator ...\n")
         print("#########################################################################")
+        print('#                6개 자동 선택 Command: AUTO, Auto, auto                #')
         print('#               프로그램 종료 Command: 0, exit, quit, bye               #')
-        print('#                6개 자동 선택 Command: auto, AUTO, Auto                #')
         print('#                       중복 값은 제거됩니다.                           #')
         print("#########################################################################\n")
         while True:
