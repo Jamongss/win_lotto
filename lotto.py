@@ -9,6 +9,7 @@ __version__ = "1.2"
 ###########
 # imports #
 ###########
+import os
 import sys
 import traceback
 from random import sample
@@ -18,8 +19,8 @@ from lib import logger
 ###########
 # options #
 ###########
-reload(sys)
-sys.setdefaultencoding("utf-8")
+#reload(sys)
+#sys.setdefaultencoding("utf-8")
 
 #########
 # class #
@@ -29,18 +30,17 @@ class Lotto(object):
         # Set logger
         self.log = logger.get_timed_rotating_logger(
             logger_name=config.LottoConfig.logger_name,
-            log_dir_path=config.LottoConfig.jamong_pro_log_dir_path,
-            # log_dir_path=config.LottoConfig.home_jamong_log_dir_path,
+            log_dir_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), config.LottoConfig.log_dir_path),
             log_file_name=config.LottoConfig.log_file_name,
             backup_count=config.LottoConfig.backup_count,
             log_level=config.LottoConfig.log_level
         )
-        self.exit_list = ['0', 'exit', 'quit', 'bye']
+        self.exit_list = ['0', 'exit', 'quit', 'bye', 'q']
         self.auto_str = 'AUTO'
 
     def receiving_input(self):
         # lotto_num = list(map(int, raw_input("번호를 입력해 주세요 (종료하려면 0을 입력해 주세요) : ").split()))
-        input_list = raw_input("번호를 입력해 주세요: ").strip().split(' ')
+        input_list = input("번호를 입력해 주세요: ").strip().split(' ')
         print('')
         for value in input_list:
             if value in self.exit_list:
@@ -94,7 +94,7 @@ class Lotto(object):
         self.log.info("[START] Lotto number generator ...\n")
         print("#########################################################################")
         print('#                6개 자동 선택 Command: AUTO, Auto, auto                #')
-        print('#               프로그램 종료 Command: 0, exit, quit, bye               #')
+        print('#               프로그램 종료 Command: exit, bye, quit, q               #')
         print('#                       중복 값은 제거됩니다.                           #')
         print("#########################################################################\n")
         while True:
@@ -119,7 +119,7 @@ class Lotto(object):
                 sys.exit(0)
             except ValueError:
                 print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@")
-                print("@        숫자가 아닌 문자가 포함되어 있습니다. 다시 입력해 주세요.       @")
+                print("@        숫자가 아닌 문자가 포함되어 있습니다. 다시 입력해 주세요.      @")
                 print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n")
                 pass
             except Exception:
