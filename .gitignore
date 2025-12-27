@@ -1,0 +1,8 @@
+logs/
+__pycache__
+cfg/__pycache__
+lib/__pycache__
+*.pyc
+*.pem
+*.ppk
+*.swp

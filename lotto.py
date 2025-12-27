@@ -216,17 +216,53 @@ class Lotto(object):
 
     def get_latest_round(self):
         """
-        최신 회차 번호를 확인합니다.
+        이진 탐색을 사용하여 최신 회차 번호를 효율적으로 확인합니다.
+        현재 날짜를 기반으로 최대 회차를 동적으로 계산하여 영구적으로 사용 가능합니다.
         """
         try:
-            # 임시로 큰 숫자에서 시작하여 유효한 회차를 찾습니다
-            for test_round in range(1200, 1000, -1):
-                response = requests.get(self.api_url.format(test_round), timeout=config.LottoConfig.api_timeout)
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get('returnValue') == 'success':
-                        return test_round
-            return None
+            # 로또 시작일: 2002년 12월 7일 (1회차)
+            lotto_start_date = datetime(2002, 12, 7)
+            current_date = datetime.now()
+
+            # 경과 일수 계산
+            days_elapsed = (current_date - lotto_start_date).days
+
+            # 주 1회 추첨이므로 경과 주수 계산 (1주 = 7일)
+            weeks_elapsed = days_elapsed // 7
+
+            # 최대 회차 = 경과 주수 + 여유분 (혹시 모를 추가 추첨 대비)
+            max_round = weeks_elapsed + 100
+            min_round = 1
+            latest_valid_round = None
+
+            self.log.debug(f"이진 탐색 범위: {min_round} ~ {max_round} (경과 주수: {weeks_elapsed})")
+
+            while min_round <= max_round:
+                mid_round = (min_round + max_round) // 2
+
+                try:
+                    response = requests.get(self.api_url.format(mid_round), timeout=config.LottoConfig.api_timeout)
+                    if response.status_code == 200:
+                        data = response.json()
+                        if data.get('returnValue') == 'success':
+                            # 유효한 회차 발견 - 더 높은 회차가 있는지 확인
+                            latest_valid_round = mid_round
+                            min_round = mid_round + 1
+                            self.log.debug(f"회차 {mid_round} 존재 - 상위 범위 탐색")
+                        else:
+                            # 무효한 회차 - 더 낮은 회차 확인
+                            max_round = mid_round - 1
+                            self.log.debug(f"회차 {mid_round} 없음 - 하위 범위 탐색")
+                    else:
+                        # API 오류 - 더 낮은 회차 확인
+                        max_round = mid_round - 1
+                except Exception as e:
+                    self.log.warning(f"회차 {mid_round} 확인 중 오류: {str(e)}")
+                    max_round = mid_round - 1
+
+            if latest_valid_round:
+                self.log.info(f"최신 회차 발견: {latest_valid_round}")
+            return latest_valid_round
         except Exception as e:
             self.log.error(f"최신 회차 확인 실패: {str(e)}")
             return None
