@@ -138,8 +138,15 @@ class Lotto(object):
             # 2. 최신 회차 확인
             latest_round = self.get_latest_round()
             if latest_round is None:
-                self.log.warning("최신 회차를 확인할 수 없습니다.")
-                return len(self.historical_data) > 0
+                if csv_exists:
+                    self.log.warning("⚠ API 접속 불가 - 기존 데이터로 계속 진행합니다.")
+                    print("⚠ 동행복권 API에 접속할 수 없습니다.")
+                    print("  홈페이지 개편으로 API가 변경되었을 수 있습니다.")
+                    print(f"  기존 데이터 ({self.get_last_saved_round()}회차)를 사용하여 계속 진행합니다.\n")
+                    return True
+                else:
+                    self.log.error("CSV 파일도 없고 API도 접속 불가합니다.")
+                    return False
 
             last_saved_round = self.get_last_saved_round()
 
@@ -171,11 +178,20 @@ class Lotto(object):
                 # 6. CSV 파일 업데이트
                 self.save_to_csv()
                 print(f"✓ {new_data_count}개 회차 추가/업데이트 완료")
+            else:
+                # API 실패했지만 기존 데이터가 있으면 계속 진행
+                if csv_exists:
+                    print("⚠ 새 데이터를 가져올 수 없어 기존 데이터를 사용합니다.\n")
+                    return True
 
             return True
 
         except Exception as e:
             self.log.error(f"데이터 로드/업데이트 실패: {str(e)}")
+            # 예외 발생해도 CSV 데이터가 있으면 계속 진행
+            if len(self.historical_data) > 0:
+                self.log.info("예외 발생했지만 기존 데이터로 계속 진행합니다.")
+                return True
             return False
 
     def fetch_new_rounds(self, start_round, end_round):

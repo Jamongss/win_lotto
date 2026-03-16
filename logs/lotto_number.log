@@ -1,5 +1,26 @@
-2026-01-03 17:41:06.732 - INFO[427] - [START] Lotto number generator ...
+2026-03-14 13:37:26.626 - INFO[443] - [START] Lotto number generator ...
 
-2026-01-03 17:41:06.736 - INFO[116] - CSV 파일 로드 완료: 1203개 회차
-2026-01-03 17:41:11.750 - WARNING[260] - 회차 652 확인 중 오류: HTTPSConnectionPool(host='www.dhlottery.co.kr', port=443): Max retries exceeded with url: /common.do?method=getLottoNumber&drwNo=652 (Caused by ConnectTimeoutError(<urllib3.connection.HTTPSConnection object at 0x72293c40f7d0>, 'Connection to www.dhlottery.co.kr timed out. (connect timeout=5)'))
-2026-01-03 17:41:16.760 - WARNING[260] - 회차 326 확인 중 오류: HTTPSConnectionPool(host='www.dhlottery.co.kr', port=443): Max retries exceeded with url: /common.do?method=getLottoNumber&drwNo=326 (Caused by ConnectTimeoutError(<urllib3.connection.HTTPSConnection object at 0x72293c11ef60>, 'Connection to www.dhlottery.co.kr timed out. (connect timeout=5)'))
+2026-03-14 13:37:26.631 - INFO[116] - CSV 파일 로드 완료: 1203개 회차
+2026-03-14 13:37:26.738 - WARNING[276] - 회차 657 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:26.846 - WARNING[276] - 회차 328 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.067 - WARNING[276] - 회차 164 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.217 - WARNING[276] - 회차 82 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.319 - WARNING[276] - 회차 41 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.516 - WARNING[276] - 회차 20 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.656 - WARNING[276] - 회차 10 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.881 - WARNING[276] - 회차 5 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:27.971 - WARNING[276] - 회차 2 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:28.048 - WARNING[276] - 회차 1 확인 중 오류: Expecting value: line 3 column 1 (char 2)
+2026-03-14 13:37:28.048 - WARNING[142] - ⚠ API 접속 불가 - 기존 데이터로 계속 진행합니다.
+2026-03-14 13:37:28.050 - INFO[322] - 가중치 계산 완료
+2026-03-14 13:37:28.050 - INFO[326] - 가중치 상위 10개 번호: [(12, 0.12008839082675687), (34, 0.11978573930924974), (13, 0.11693376699564471), (33, 0.11560127113637352), (27, 0.11445243914320599), (18, 0.11428646449821692), (45, 0.11339150046745149), (3, 0.11239454702119736), (7, 0.11213211084231786), (14, 0.11196627439436875)]
+2026-03-14 13:37:29.650 - INFO[426] - 완전 자동 (가중치 기반): [30, 29, 9, 21, 16, 15]
+2026-03-14 13:37:29.650 - INFO[486] - 행운의 숫자: [9, 15, 16, 21, 29, 30]
+2026-03-14 13:37:40.881 - INFO[426] - 완전 자동 (가중치 기반): [15, 43, 38, 3, 6, 11]
+2026-03-14 13:37:40.881 - INFO[486] - 행운의 숫자: [3, 6, 11, 15, 38, 43]
+2026-03-14 13:37:54.306 - INFO[426] - 완전 자동 (가중치 기반): [19, 32, 25, 7, 10, 33]
+2026-03-14 13:37:54.307 - INFO[486] - 행운의 숫자: [7, 10, 19, 25, 32, 33]
+2026-03-14 13:38:03.354 - INFO[426] - 완전 자동 (가중치 기반): [15, 37, 24, 13, 32, 10]
+2026-03-14 13:38:03.354 - INFO[486] - 행운의 숫자: [10, 13, 15, 24, 32, 37]
+2026-03-14 13:38:14.747 - INFO[426] - 완전 자동 (가중치 기반): [21, 15, 45, 7, 28, 44]
+2026-03-14 13:38:14.747 - INFO[486] - 행운의 숫자: [7, 15, 21, 28, 44, 45]
