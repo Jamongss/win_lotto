@@ -42,9 +42,11 @@ class Lotto(object):
         )
         self.exit_list = ['0', 'exit', 'quit', 'bye', 'q']
         self.auto_str = 'AUTO'
-        self.api_url = "https://www.dhlottery.co.kr/common.do?method=getLottoNumber&drwNo={}"
+        self.api_url = "https://www.dhlottery.co.kr/lt645/selectPstLt645InfoNew.do"
+        self.base_url = "https://www.dhlottery.co.kr/"
         self.historical_data = []
         self.weights = {}
+        self.session = self._create_session()
 
         # CSV 파일 경로 설정
         self.data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), config.LottoConfig.data_dir_path)
@@ -54,6 +56,42 @@ class Lotto(object):
         if not os.path.exists(self.data_dir):
             os.makedirs(self.data_dir)
             self.log.info(f"데이터 디렉토리 생성: {self.data_dir}")
+
+    def _create_session(self):
+        """쿠키 유지를 위한 requests 세션을 생성합니다."""
+        session = requests.Session()
+        session.headers.update({
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        })
+        try:
+            session.get(self.base_url, timeout=config.LottoConfig.api_timeout)
+            self.log.info("동행복권 세션 초기화 완료")
+        except Exception as e:
+            self.log.warning(f"세션 초기화 실패: {str(e)}")
+        return session
+
+    def _fetch_rounds_from_api(self, epsd, direction='center', cursor_epsd=None):
+        """
+        새 API에서 회차 데이터를 조회합니다.
+        direction: 'center' (특정 회차 주변), 'older' (이전), 'latest' (최신)
+        한 번에 최대 10개 회차를 반환합니다.
+        """
+        params = {'srchDir': direction}
+        if direction == 'center':
+            params['srchLtEpsd'] = str(epsd)
+        elif direction in ('older', 'latest'):
+            params['srchCursorLtEpsd'] = str(cursor_epsd or epsd)
+
+        response = self.session.get(
+            self.api_url,
+            params=params,
+            headers={'AJAX': 'true'},
+            timeout=config.LottoConfig.api_timeout
+        )
+        if response.status_code == 200:
+            data = response.json()
+            return data.get('data', {}).get('list', [])
+        return []
 
     def save_to_csv(self):
         """
@@ -197,81 +235,99 @@ class Lotto(object):
     def fetch_new_rounds(self, start_round, end_round):
         """
         지정된 범위의 회차 데이터를 API에서 가져옵니다.
+        새 API는 한 번에 최대 10개 회차를 반환하므로 반복 조회합니다.
         """
         new_data_count = 0
         total_rounds = end_round - start_round + 1
+        collected = {}
 
-        for idx, round_num in enumerate(range(start_round, end_round + 1), 1):
+        current_epsd = start_round
+        while current_epsd <= end_round:
             try:
-                response = requests.get(self.api_url.format(round_num), timeout=config.LottoConfig.api_timeout)
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get('returnValue') == 'success':
-                        winning_numbers = [
-                            data[f'drwtNo{i}'] for i in range(1, 7)
-                        ]
-                        bonus_number = data['bnusNo']
-                        self.historical_data.append({
+                items = self._fetch_rounds_from_api(current_epsd, direction='center')
+                if not items:
+                    self.log.warning(f"회차 {current_epsd} 주변 데이터 없음, 건너뜀")
+                    current_epsd += 10
+                    continue
+
+                for item in items:
+                    round_num = item['ltEpsd']
+                    if start_round <= round_num <= end_round and round_num not in collected:
+                        date_raw = item.get('ltRflYmd', '')
+                        if len(date_raw) == 8:
+                            date_str = f"{date_raw[:4]}-{date_raw[4:6]}-{date_raw[6:8]}"
+                        else:
+                            date_str = date_raw
+                        collected[round_num] = {
                             'round': round_num,
-                            'numbers': winning_numbers,
-                            'bonus': bonus_number,
-                            'date': data.get('drwNoDate', '')
-                        })
+                            'numbers': [
+                                item['tm1WnNo'], item['tm2WnNo'], item['tm3WnNo'],
+                                item['tm4WnNo'], item['tm5WnNo'], item['tm6WnNo']
+                            ],
+                            'bonus': item['bnsWnNo'],
+                            'date': date_str
+                        }
                         new_data_count += 1
 
-                # 진행 상황 표시 (매 100회차마다 또는 10회차 이하일 때는 매번)
-                if total_rounds <= 10 or idx % 100 == 0 or idx == total_rounds:
-                    progress = (idx / total_rounds) * 100
-                    print(f"  진행 중... {idx}/{total_rounds} ({progress:.1f}%)")
+                # 다음 조회 시작점: 현재 배치에서 가장 높은 회차 + 1
+                max_epsd = max(item['ltEpsd'] for item in items)
+                if max_epsd >= end_round:
+                    break
+                current_epsd = max_epsd + 1
+
+                # 진행 상황 표시
+                progress = min(len(collected) / total_rounds * 100, 100)
+                print(f"  진행 중... {len(collected)}/{total_rounds} ({progress:.1f}%)")
 
             except Exception as e:
-                self.log.warning(f"회차 {round_num} 데이터 수집 실패: {str(e)}")
+                self.log.warning(f"회차 {current_epsd} 데이터 수집 실패: {str(e)}")
+                current_epsd += 10
                 continue
+
+        # 수집된 데이터를 회차 순으로 정렬하여 추가
+        for round_num in sorted(collected.keys()):
+            self.historical_data.append(collected[round_num])
+
+        if new_data_count > 0:
+            print(f"  진행 중... {new_data_count}/{total_rounds} (100.0%)")
 
         return new_data_count
 
     def get_latest_round(self):
         """
         이진 탐색을 사용하여 최신 회차 번호를 효율적으로 확인합니다.
-        현재 날짜를 기반으로 최대 회차를 동적으로 계산하여 영구적으로 사용 가능합니다.
+        새 API(/lt645/selectPstLt645InfoNew.do)를 사용합니다.
         """
         try:
             # 로또 시작일: 2002년 12월 7일 (1회차)
             lotto_start_date = datetime(2002, 12, 7)
             current_date = datetime.now()
-
-            # 경과 일수 계산
             days_elapsed = (current_date - lotto_start_date).days
-
-            # 주 1회 추첨이므로 경과 주수 계산 (1주 = 7일)
             weeks_elapsed = days_elapsed // 7
 
-            # 최대 회차 = 경과 주수 + 여유분 (혹시 모를 추가 추첨 대비)
+            # 예상 최신 회차부터 이진 탐색
             max_round = weeks_elapsed + 100
-            min_round = 1
+            min_round = max(1, weeks_elapsed - 10)
             latest_valid_round = None
 
-            self.log.debug(f"이진 탐색 범위: {min_round} ~ {max_round} (경과 주수: {weeks_elapsed})")
+            self.log.debug(f"이진 탐색 범위: {min_round} ~ {max_round}")
 
             while min_round <= max_round:
                 mid_round = (min_round + max_round) // 2
-
                 try:
-                    response = requests.get(self.api_url.format(mid_round), timeout=config.LottoConfig.api_timeout)
-                    if response.status_code == 200:
-                        data = response.json()
-                        if data.get('returnValue') == 'success':
-                            # 유효한 회차 발견 - 더 높은 회차가 있는지 확인
-                            latest_valid_round = mid_round
-                            min_round = mid_round + 1
-                            self.log.debug(f"회차 {mid_round} 존재 - 상위 범위 탐색")
+                    items = self._fetch_rounds_from_api(mid_round, direction='center')
+                    if items:
+                        # 반환된 데이터 중 가장 높은 회차를 확인
+                        found_max = max(item['ltEpsd'] for item in items)
+                        latest_valid_round = found_max
+                        # 더 높은 회차가 있는지 확인
+                        if found_max >= mid_round:
+                            min_round = found_max + 1
                         else:
-                            # 무효한 회차 - 더 낮은 회차 확인
                             max_round = mid_round - 1
-                            self.log.debug(f"회차 {mid_round} 없음 - 하위 범위 탐색")
                     else:
-                        # API 오류 - 더 낮은 회차 확인
                         max_round = mid_round - 1
+                        self.log.debug(f"회차 {mid_round} 없음 - 하위 범위 탐색")
                 except Exception as e:
                     self.log.warning(f"회차 {mid_round} 확인 중 오류: {str(e)}")
                     max_round = mid_round - 1
