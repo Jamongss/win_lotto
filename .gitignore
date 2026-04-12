@@ -46,6 +46,10 @@ test_incremental_update.py
 test_lotto.py
 test_weight_consistency.py
 
+# Claude 관련 파일
+CLAUDE.md
+.claude/
+
 # 보안
 *.pem
 *.ppk
