@@ -1,7 +1,8 @@
 #!/usr/bin/python
 # -*- coding:utf-8 -*-
 
-"""program"""
+"""Lotto 번호 추천 시스템."""
+
 __author__ = "Jamong"
 __date__ = "creation: 2022-05-27, update: 2025-02-01"
 __version__ = "2.0"
@@ -9,124 +10,305 @@ __version__ = "2.0"
 ###########
 # imports #
 ###########
+import json
 import os
 import sys
 import traceback
-import requests
-import json
 import csv
+import requests
 from random import sample, choices
 from collections import Counter, defaultdict
 from datetime import datetime
 from cfg import config
-from lib import logger
+from lib import color_logger
 
-###########
-# options #
-###########
-#reload(sys)
-#sys.setdefaultencoding("utf-8")
+##########
+# colors #
+##########
+# ANSI 색상 코드 (출력 UI용)
+_R = "\033[0m"       # reset
+_BOLD = "\033[1m"
+_CYAN = "\033[96m"
+_GREEN = "\033[92m"
+_YELLOW = "\033[93m"
+_RED = "\033[91m"
+_MAGENTA = "\033[95m"
+_BLUE = "\033[94m"
+_BG_BLUE = "\033[44m"
+_BG_GREEN = "\033[42m"
+_BG_RED = "\033[41m"
+_BG_YELLOW = "\033[43m"
+_DIM = "\033[2m"
+
+
+def _print_banner(text: str, color: str = _CYAN) -> None:
+    """상단/하단 구분선과 함께 배너 텍스트를 출력합니다."""
+    width = 73
+    border = f"{color}{'━' * width}{_R}"
+    padded = text.center(width)
+    print(border)
+    print(f"{color}{_BOLD}{padded}{_R}")
+    print(border)
+
+
+def _display_width(text: str) -> int:
+    """터미널 출력 폭을 반환합니다.
+
+    ANSI 이스케이프 코드를 제거하고, 한글 등 전각 문자(east_asian_width W/F)는
+    2칸으로 계산합니다.
+
+    Args:
+        text (str): 측정할 문자열.
+
+    Returns:
+        int: 터미널 출력 칸 수.
+    """
+    import re
+    import unicodedata
+    plain = re.sub(r"\033\[[0-9;]*m", "", text)
+    width = 0
+    for ch in plain:
+        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def _print_box(lines: list[str], color: str = _CYAN) -> None:
+    """테두리 박스 안에 텍스트 줄들을 출력합니다.
+
+    ANSI 이스케이프 코드와 전각 문자 폭을 모두 고려하여 패딩을 계산합니다.
+    """
+    inner_width = 73
+    print(f"{color}┌{'─' * inner_width}┐{_R}")
+    for line in lines:
+        # 좌측 공백 1칸 포함: 내부 너비 = 1(공백) + 텍스트 폭 + 패딩
+        pad = inner_width - 1 - _display_width(line)
+        print(f"{color}│{_R} {line}{' ' * pad}{color}│{_R}")
+    print(f"{color}└{'─' * inner_width}┘{_R}")
+
+
+def _print_divider(color: str = _DIM) -> None:
+    print(f"{color}{'─' * 75}{_R}")
+
+
+def _lotto_ball(num: int) -> str:
+    """번호를 실제 로또 공 색상의 배지 문자열로 반환합니다.
+
+    실제 로또와 동일한 5구간 색상을 사용하며, 가시성을 위해
+    밝은 배경에는 검정, 어두운 배경에는 흰 글씨를 적용합니다.
+
+    Args:
+        num (int): 로또 번호 (1~45).
+
+    Returns:
+        str: 색상이 적용된 번호 문자열.
+    """
+    if 1 <= num <= 10:
+        # 주황 배경 + 흰 굵은 글씨
+        return f"\033[48;5;208m\033[97m\033[1m  {num:2d}  \033[0m"
+    elif 11 <= num <= 20:
+        # 파랑 배경 + 흰 굵은 글씨
+        return f"\033[44m\033[97m\033[1m  {num:2d}  \033[0m"
+    elif 21 <= num <= 30:
+        # 진빨강 배경 + 흰 굵은 글씨
+        return f"\033[48;5;160m\033[97m\033[1m  {num:2d}  \033[0m"
+    elif 31 <= num <= 40:
+        # 밝회색 배경 + 검정 굵은 글씨
+        return f"\033[48;5;250m\033[30m\033[1m  {num:2d}  \033[0m"
+    else:
+        # 딥초록 배경 + 흰 굵은 글씨
+        return f"\033[48;5;28m\033[97m\033[1m  {num:2d}  \033[0m"
+
+
+def _print_lotto_result(lotto_num: list[int]) -> None:
+    """로또 번호 결과를 시각적으로 출력합니다.
+
+    Args:
+        lotto_num (list[int]): 정렬된 로또 번호 6개.
+    """
+    print()
+    _print_banner("✨  행운의 번호  ✨", _GREEN)
+    print()
+    balls = "    "
+    for num in lotto_num:
+        balls += f"  {_lotto_ball(num)}  "
+    print(balls)
+    print()
+    print(f"  {_DIM}번호: {lotto_num}{_R}")
+    print()
 
 #########
 # class #
 #########
-class Lotto(object):
-    def __init__(self):
-        # Set logger
-        self.log = logger.get_timed_rotating_logger(
+
+
+class Lotto:
+    """로또 번호 추천 시스템 클래스.
+
+    역대 당첨번호를 분석하여 가중치 기반으로 번호를 추천합니다.
+
+    Attributes:
+        log (logging.Logger): 로거 인스턴스.
+        exit_list (list[str]): 프로그램 종료 명령어 목록.
+        auto_str (str): 자동 생성 명령어 문자열.
+        api_url (str): 로또 API URL.
+        base_url (str): 로또 홈페이지 기본 URL.
+        historical_data (list[dict]): 역대 당첨번호 데이터.
+        weights (dict[int, float]): 번호별 가중치.
+        session (requests.Session): HTTP 세션.
+        data_dir (str): 데이터 저장 디렉토리 절대 경로.
+        data_file (str): CSV 파일 절대 경로.
+    """
+
+    def __init__(self, progress_callback=None) -> None:
+        """Lotto 인스턴스를 초기화합니다.
+
+        Args:
+            progress_callback (callable | None): 진행 상황 문자열을 전달할 콜백 함수.
+        """
+        self.log = color_logger.get_timed_rotating_logger(
             logger_name=config.LottoConfig.logger_name,
-            log_dir_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), config.LottoConfig.log_dir_path),
+            log_dir_path=os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                config.LottoConfig.log_dir_path,
+            ),
             log_file_name=config.LottoConfig.log_file_name,
             backup_count=config.LottoConfig.backup_count,
-            log_level=config.LottoConfig.log_level
+            log_level=config.LottoConfig.log_level,
         )
-        self.exit_list = ['0', 'exit', 'quit', 'bye', 'q']
-        self.auto_str = 'AUTO'
-        self.api_url = "https://www.dhlottery.co.kr/lt645/selectPstLt645InfoNew.do"
-        self.base_url = "https://www.dhlottery.co.kr/"
-        self.historical_data = []
-        self.weights = {}
-        self.session = self._create_session()
+        self.exit_list: list[str] = ["0", "exit", "quit", "bye", "q"]
+        self.auto_str: str = "AUTO"
+        self.api_url: str = (
+            "https://www.dhlottery.co.kr/lt645/selectPstLt645InfoNew.do"
+        )
+        self.base_url: str = "https://www.dhlottery.co.kr/"
+        self.historical_data: list[dict] = []
+        self.weights: dict[int, float] = {}
+        self.session: requests.Session = self._create_session(
+            progress_callback=progress_callback
+        )
 
         # CSV 파일 경로 설정
-        self.data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), config.LottoConfig.data_dir_path)
-        self.data_file = os.path.join(self.data_dir, config.LottoConfig.data_file_name)
+        self.data_dir: str = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            config.LottoConfig.data_dir_path,
+        )
+        self.data_file: str = os.path.join(
+            self.data_dir, config.LottoConfig.data_file_name
+        )
 
         # 데이터 디렉토리 생성
         if not os.path.exists(self.data_dir):
             os.makedirs(self.data_dir)
             self.log.info(f"데이터 디렉토리 생성: {self.data_dir}")
 
-    def _create_session(self):
-        """쿠키 유지를 위한 requests 세션을 생성합니다."""
+    def _create_session(
+        self,
+        progress_callback=None,
+    ) -> requests.Session:
+        """쿠키 유지를 위한 requests 세션을 생성합니다.
+
+        Args:
+            progress_callback (callable | None): 진행 상황 문자열을 전달할 콜백 함수.
+
+        Returns:
+            requests.Session: 초기화된 HTTP 세션.
+        """
+        if progress_callback:
+            progress_callback("서버 연결 중...")
         session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        })
+        session.headers.update(
+            {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/120.0.0.0 Safari/537.36"
+                ),
+            }
+        )
         try:
             session.get(self.base_url, timeout=config.LottoConfig.api_timeout)
             self.log.info("동행복권 세션 초기화 완료")
-        except Exception as e:
+        except requests.RequestException as e:
             self.log.warning(f"세션 초기화 실패: {str(e)}")
         return session
 
-    def _fetch_rounds_from_api(self, epsd, direction='center', cursor_epsd=None):
-        """
-        새 API에서 회차 데이터를 조회합니다.
-        direction: 'center' (특정 회차 주변), 'older' (이전), 'latest' (최신)
+    def _fetch_rounds_from_api(
+        self,
+        epsd: int,
+        direction: str = "center",
+        cursor_epsd: int | None = None,
+    ) -> list[dict]:
+        """새 API에서 회차 데이터를 조회합니다.
+
         한 번에 최대 10개 회차를 반환합니다.
+
+        Args:
+            epsd (int): 조회 기준 회차 번호.
+            direction (str): 조회 방향.
+                'center': 특정 회차 주변,
+                'older': 이전 회차,
+                'latest': 최신 회차.
+            cursor_epsd (int | None): 커서 회차 번호 (older/latest 방향 시 사용).
+
+        Returns:
+            list[dict]: 회차 데이터 목록. 실패 시 빈 리스트.
         """
-        params = {'srchDir': direction}
-        if direction == 'center':
-            params['srchLtEpsd'] = str(epsd)
-        elif direction in ('older', 'latest'):
-            params['srchCursorLtEpsd'] = str(cursor_epsd or epsd)
+        params: dict[str, str] = {"srchDir": direction}
+        if direction == "center":
+            params["srchLtEpsd"] = str(epsd)
+        elif direction in ("older", "latest"):
+            params["srchCursorLtEpsd"] = str(cursor_epsd or epsd)
 
         response = self.session.get(
             self.api_url,
             params=params,
-            headers={'AJAX': 'true'},
-            timeout=config.LottoConfig.api_timeout
+            headers={"AJAX": "true"},
+            timeout=config.LottoConfig.api_timeout,
         )
         if response.status_code == 200:
             data = response.json()
-            return data.get('data', {}).get('list', [])
+            return data.get("data", {}).get("list", [])
         return []
 
-    def save_to_csv(self):
-        """
-        역대 당첨번호 데이터를 CSV 파일로 저장합니다.
+    def save_to_csv(self) -> bool:
+        """역대 당첨번호 데이터를 CSV 파일로 저장합니다.
+
+        Returns:
+            bool: 저장 성공 시 True, 실패 시 False.
         """
         try:
-            with open(self.data_file, 'w', newline='', encoding='utf-8') as f:
+            with open(self.data_file, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                # 헤더 작성
-                writer.writerow(['round', 'num1', 'num2', 'num3', 'num4', 'num5', 'num6', 'bonus', 'date'])
-
-                # 데이터 작성
+                writer.writerow(
+                    ["round", "num1", "num2", "num3", "num4", "num5", "num6", "bonus", "date"]
+                )
                 for entry in self.historical_data:
                     row = [
-                        entry['round'],
-                        entry['numbers'][0],
-                        entry['numbers'][1],
-                        entry['numbers'][2],
-                        entry['numbers'][3],
-                        entry['numbers'][4],
-                        entry['numbers'][5],
-                        entry['bonus'],
-                        entry['date']
+                        entry["round"],
+                        entry["numbers"][0],
+                        entry["numbers"][1],
+                        entry["numbers"][2],
+                        entry["numbers"][3],
+                        entry["numbers"][4],
+                        entry["numbers"][5],
+                        entry["bonus"],
+                        entry["date"],
                     ]
                     writer.writerow(row)
 
-            self.log.info(f"CSV 파일 저장 완료: {self.data_file} ({len(self.historical_data)}개 회차)")
+            self.log.info(
+                f"CSV 파일 저장 완료: {self.data_file} ({len(self.historical_data)}개 회차)"
+            )
             return True
-        except Exception as e:
+        except (IOError, OSError) as e:
             self.log.error(f"CSV 파일 저장 실패: {str(e)}")
             return False
 
-    def load_from_csv(self):
-        """
-        CSV 파일에서 역대 당첨번호 데이터를 로드합니다.
+    def load_from_csv(self) -> bool:
+        """CSV 파일에서 역대 당첨번호 데이터를 로드합니다.
+
+        Returns:
+            bool: 로드 성공 시 True, 파일 없거나 실패 시 False.
         """
         try:
             if not os.path.exists(self.data_file):
@@ -134,53 +316,67 @@ class Lotto(object):
                 return False
 
             self.historical_data = []
-            with open(self.data_file, 'r', encoding='utf-8') as f:
+            with open(self.data_file, "r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
-                    self.historical_data.append({
-                        'round': int(row['round']),
-                        'numbers': [
-                            int(row['num1']),
-                            int(row['num2']),
-                            int(row['num3']),
-                            int(row['num4']),
-                            int(row['num5']),
-                            int(row['num6'])
-                        ],
-                        'bonus': int(row['bonus']),
-                        'date': row['date']
-                    })
+                    self.historical_data.append(
+                        {
+                            "round": int(row["round"]),
+                            "numbers": [
+                                int(row["num1"]),
+                                int(row["num2"]),
+                                int(row["num3"]),
+                                int(row["num4"]),
+                                int(row["num5"]),
+                                int(row["num6"]),
+                            ],
+                            "bonus": int(row["bonus"]),
+                            "date": row["date"],
+                        }
+                    )
 
             self.log.info(f"CSV 파일 로드 완료: {len(self.historical_data)}개 회차")
             return True
-        except Exception as e:
+        except (IOError, OSError, KeyError, ValueError) as e:
             self.log.error(f"CSV 파일 로드 실패: {str(e)}")
             return False
 
-    def get_last_saved_round(self):
-        """
-        CSV 파일에 저장된 마지막 회차 번호를 반환합니다.
+    def get_last_saved_round(self) -> int:
+        """CSV 파일에 저장된 마지막 회차 번호를 반환합니다.
+
+        Returns:
+            int: 마지막 저장 회차 번호. 데이터 없으면 0.
         """
         if self.historical_data:
-            return self.historical_data[-1]['round']
+            return self.historical_data[-1]["round"]
         return 0
 
-    def load_and_update_data(self):
-        """
-        CSV 파일에서 데이터를 로드하고, 새로운 회차가 있으면 업데이트합니다.
+    def load_and_update_data(self, progress_callback=None) -> bool:
+        """CSV 파일에서 데이터를 로드하고, 새로운 회차가 있으면 업데이트합니다.
+
+        Args:
+            progress_callback (callable | None): 진행 상황 문자열을 전달할 콜백 함수.
+
+        Returns:
+            bool: 처리 성공(또는 기존 데이터 사용 가능) 시 True, 완전 실패 시 False.
         """
         try:
-            # 1. CSV 파일에서 기존 데이터 로드
+            if progress_callback:
+                progress_callback("CSV 파일 로드 중...")
             csv_exists = self.load_from_csv()
 
-            # 2. 최신 회차 확인
+            if progress_callback:
+                progress_callback("최신 회차 확인 중...")
             latest_round = self.get_latest_round()
             if latest_round is None:
                 if csv_exists:
-                    self.log.warning("⚠ API 접속 불가 - 기존 데이터로 계속 진행합니다.")
-                    print("⚠ 동행복권 API에 접속할 수 없습니다.")
-                    print("  홈페이지 개편으로 API가 변경되었을 수 있습니다.")
-                    print(f"  기존 데이터 ({self.get_last_saved_round()}회차)를 사용하여 계속 진행합니다.\n")
+                    self.log.warning("API 접속 불가 - 기존 데이터로 계속 진행합니다.")
+                    print(f"  {_YELLOW}⚠{_R}  동행복권 API에 접속할 수 없습니다.")
+                    print(f"  {_DIM}홈페이지 개편으로 API가 변경되었을 수 있습니다.{_R}")
+                    print(
+                        f"  {_YELLOW}→{_R}  기존 데이터 "
+                        f"({_BOLD}{self.get_last_saved_round()}{_R}회차)로 계속 진행합니다.\n"
+                    )
                     return True
                 else:
                     self.log.error("CSV 파일도 없고 API도 접속 불가합니다.")
@@ -188,139 +384,178 @@ class Lotto(object):
 
             last_saved_round = self.get_last_saved_round()
 
-            # 3. 업데이트가 필요한지 확인
             if csv_exists and last_saved_round >= latest_round:
-                self.log.info(f"데이터가 최신 상태입니다. (저장된 회차: {last_saved_round}, 최신 회차: {latest_round})")
+                self.log.info(
+                    f"데이터가 최신 상태입니다. "
+                    f"(저장된 회차: {last_saved_round}, 최신 회차: {latest_round})"
+                )
                 return True
 
-            # 4. 새로운 회차 데이터 수집
             if csv_exists:
                 start_round = last_saved_round + 1
-                print(f"\n새로운 회차 발견! {start_round}회차 ~ {latest_round}회차 업데이트 중...")
+                print(
+                    f"\n  {_GREEN}↑{_R}  새로운 회차 발견! "
+                    f"{_BOLD}{start_round}{_R}회차 ~ {_BOLD}{latest_round}{_R}회차 업데이트 중..."
+                )
                 self.log.info(f"증분 업데이트: {start_round}회차 ~ {latest_round}회차")
             else:
                 start_round = 1
                 if config.LottoConfig.use_all_rounds:
-                    print(f"\n전체 역대 당첨번호 수집 중... (1회차 ~ {latest_round}회차)")
+                    print(
+                        f"\n  {_CYAN}↓{_R}  전체 역대 당첨번호 수집 중... "
+                        f"({_BOLD}1{_R}회차 ~ {_BOLD}{latest_round}{_R}회차)"
+                    )
                     self.log.info(f"전체 데이터 수집: 1회차 ~ {latest_round}회차")
                 else:
                     rounds = config.LottoConfig.recent_rounds
                     start_round = max(1, latest_round - rounds + 1)
-                    print(f"\n최근 {rounds}회차 데이터 수집 중... ({start_round}회차 ~ {latest_round}회차)")
+                    print(
+                        f"\n  {_CYAN}↓{_R}  최근 {_BOLD}{rounds}{_R}회차 데이터 수집 중... "
+                        f"({_BOLD}{start_round}{_R}회차 ~ {_BOLD}{latest_round}{_R}회차)"
+                    )
                     self.log.info(f"최근 데이터 수집: {start_round}회차 ~ {latest_round}회차")
 
-            # 5. API에서 새로운 데이터 수집
-            new_data_count = self.fetch_new_rounds(start_round, latest_round)
+            new_data_count = self.fetch_new_rounds(
+                start_round, latest_round, progress_callback=progress_callback
+            )
 
             if new_data_count > 0:
-                # 6. CSV 파일 업데이트
+                if progress_callback:
+                    progress_callback("CSV 저장 중...")
                 self.save_to_csv()
-                print(f"✓ {new_data_count}개 회차 추가/업데이트 완료")
+                print(f"  {_GREEN}✔{_R}  {_BOLD}{new_data_count}{_R}개 회차 추가/업데이트 완료")
             else:
-                # API 실패했지만 기존 데이터가 있으면 계속 진행
                 if csv_exists:
-                    print("⚠ 새 데이터를 가져올 수 없어 기존 데이터를 사용합니다.\n")
+                    print(f"  {_YELLOW}⚠{_R}  새 데이터를 가져올 수 없어 기존 데이터를 사용합니다.\n")
                     return True
 
             return True
 
         except Exception as e:
             self.log.error(f"데이터 로드/업데이트 실패: {str(e)}")
-            # 예외 발생해도 CSV 데이터가 있으면 계속 진행
             if len(self.historical_data) > 0:
                 self.log.info("예외 발생했지만 기존 데이터로 계속 진행합니다.")
                 return True
             return False
 
-    def fetch_new_rounds(self, start_round, end_round):
-        """
-        지정된 범위의 회차 데이터를 API에서 가져옵니다.
-        새 API는 한 번에 최대 10개 회차를 반환하므로 반복 조회합니다.
-        """
-        new_data_count = 0
-        total_rounds = end_round - start_round + 1
-        collected = {}
+    def fetch_new_rounds(
+        self, start_round: int, end_round: int, progress_callback=None
+    ) -> int:
+        """지정된 범위의 회차 데이터를 API에서 가져옵니다.
 
-        current_epsd = start_round
+        새 API는 한 번에 최대 10개 회차를 반환하므로 반복 조회합니다.
+
+        Args:
+            start_round (int): 수집 시작 회차.
+            end_round (int): 수집 종료 회차.
+            progress_callback (callable | None): 진행 상황 문자열을 전달할 콜백 함수.
+
+        Returns:
+            int: 새로 수집된 회차 데이터 개수.
+        """
+        new_data_count: int = 0
+        total_rounds: int = end_round - start_round + 1
+        collected: dict[int, dict] = {}
+
+        current_epsd: int = start_round
         while current_epsd <= end_round:
             try:
-                items = self._fetch_rounds_from_api(current_epsd, direction='center')
+                items = self._fetch_rounds_from_api(current_epsd, direction="center")
                 if not items:
                     self.log.warning(f"회차 {current_epsd} 주변 데이터 없음, 건너뜀")
                     current_epsd += 10
                     continue
 
                 for item in items:
-                    round_num = item['ltEpsd']
+                    round_num = item["ltEpsd"]
                     if start_round <= round_num <= end_round and round_num not in collected:
-                        date_raw = item.get('ltRflYmd', '')
+                        date_raw = item.get("ltRflYmd", "")
                         if len(date_raw) == 8:
                             date_str = f"{date_raw[:4]}-{date_raw[4:6]}-{date_raw[6:8]}"
                         else:
                             date_str = date_raw
                         collected[round_num] = {
-                            'round': round_num,
-                            'numbers': [
-                                item['tm1WnNo'], item['tm2WnNo'], item['tm3WnNo'],
-                                item['tm4WnNo'], item['tm5WnNo'], item['tm6WnNo']
+                            "round": round_num,
+                            "numbers": [
+                                item["tm1WnNo"],
+                                item["tm2WnNo"],
+                                item["tm3WnNo"],
+                                item["tm4WnNo"],
+                                item["tm5WnNo"],
+                                item["tm6WnNo"],
                             ],
-                            'bonus': item['bnsWnNo'],
-                            'date': date_str
+                            "bonus": item["bnsWnNo"],
+                            "date": date_str,
                         }
                         new_data_count += 1
 
-                # 다음 조회 시작점: 현재 배치에서 가장 높은 회차 + 1
-                max_epsd = max(item['ltEpsd'] for item in items)
+                max_epsd = max(item["ltEpsd"] for item in items)
                 if max_epsd >= end_round:
                     break
                 current_epsd = max_epsd + 1
 
-                # 진행 상황 표시
                 progress = min(len(collected) / total_rounds * 100, 100)
-                print(f"  진행 중... {len(collected)}/{total_rounds} ({progress:.1f}%)")
+                bar_len = 30
+                filled = int(bar_len * progress / 100)
+                bar = f"{'█' * filled}{'░' * (bar_len - filled)}"
+                print(
+                    f"  {_CYAN}{bar}{_R}  {len(collected)}/{total_rounds}  "
+                    f"({_BOLD}{progress:.1f}%{_R})",
+                    end="\r",
+                )
+                if progress_callback:
+                    progress_callback(
+                        f"데이터 수집 중...  {len(collected)}/{total_rounds}회차"
+                        f"  ({progress:.0f}%)"
+                    )
 
-            except Exception as e:
+            except (requests.RequestException, json.JSONDecodeError, KeyError) as e:
                 self.log.warning(f"회차 {current_epsd} 데이터 수집 실패: {str(e)}")
                 current_epsd += 10
                 continue
 
-        # 수집된 데이터를 회차 순으로 정렬하여 추가
         for round_num in sorted(collected.keys()):
             self.historical_data.append(collected[round_num])
 
         if new_data_count > 0:
-            print(f"  진행 중... {new_data_count}/{total_rounds} (100.0%)")
+            bar = "█" * 30
+            print(
+                f"  {_GREEN}{bar}{_R}  {new_data_count}/{total_rounds}  "
+                f"({_BOLD}100.0%{_R})          "
+            )
 
         return new_data_count
 
-    def get_latest_round(self):
-        """
-        이진 탐색을 사용하여 최신 회차 번호를 효율적으로 확인합니다.
+    def get_latest_round(self) -> int | None:
+        """이진 탐색으로 최신 회차 번호를 효율적으로 확인합니다.
+
         새 API(/lt645/selectPstLt645InfoNew.do)를 사용합니다.
+
+        Returns:
+            int | None: 최신 회차 번호. 조회 실패 시 None.
+
+        Raises:
+            Nothing: 내부에서 예외를 처리하고 None을 반환합니다.
         """
         try:
-            # 로또 시작일: 2002년 12월 7일 (1회차)
             lotto_start_date = datetime(2002, 12, 7)
             current_date = datetime.now()
             days_elapsed = (current_date - lotto_start_date).days
             weeks_elapsed = days_elapsed // 7
 
-            # 예상 최신 회차부터 이진 탐색
-            max_round = weeks_elapsed + 100
-            min_round = max(1, weeks_elapsed - 10)
-            latest_valid_round = None
+            max_round: int = weeks_elapsed + 100
+            min_round: int = max(1, weeks_elapsed - 10)
+            latest_valid_round: int | None = None
 
             self.log.debug(f"이진 탐색 범위: {min_round} ~ {max_round}")
 
             while min_round <= max_round:
                 mid_round = (min_round + max_round) // 2
                 try:
-                    items = self._fetch_rounds_from_api(mid_round, direction='center')
+                    items = self._fetch_rounds_from_api(mid_round, direction="center")
                     if items:
-                        # 반환된 데이터 중 가장 높은 회차를 확인
-                        found_max = max(item['ltEpsd'] for item in items)
+                        found_max = max(item["ltEpsd"] for item in items)
                         latest_valid_round = found_max
-                        # 더 높은 회차가 있는지 확인
                         if found_max >= mid_round:
                             min_round = found_max + 1
                         else:
@@ -328,235 +563,273 @@ class Lotto(object):
                     else:
                         max_round = mid_round - 1
                         self.log.debug(f"회차 {mid_round} 없음 - 하위 범위 탐색")
-                except Exception as e:
+                except (requests.RequestException, json.JSONDecodeError, KeyError, ValueError) as e:
                     self.log.warning(f"회차 {mid_round} 확인 중 오류: {str(e)}")
                     max_round = mid_round - 1
 
             if latest_valid_round:
                 self.log.info(f"최신 회차 발견: {latest_valid_round}")
             return latest_valid_round
-        except Exception as e:
+        except (requests.RequestException, json.JSONDecodeError, KeyError, ValueError) as e:
             self.log.error(f"최신 회차 확인 실패: {str(e)}")
             return None
 
-    def calculate_weights(self):
-        """
-        과거 데이터를 기반으로 각 번호의 가중치를 계산합니다.
-        - 출현 빈도
-        - 최근 출현 (최근 회차일수록 높은 가중치)
-        - 연속 번호 패턴
+    def calculate_weights(self) -> None:
+        """과거 데이터를 기반으로 각 번호의 가중치를 계산합니다.
+
+        가중치 계산 요소:
+            - 출현 빈도: 전체 추첨에서 번호가 등장한 비율
+            - 최근성: 최근 회차일수록 높은 가중치 적용
+
+        최종 가중치 = 빈도(60%) + 최근성(40%)
         """
         if not self.historical_data:
             self.log.warning("과거 데이터가 없습니다.")
             return
 
-        # 1. 출현 빈도 계산
-        all_numbers = []
+        all_numbers: list[int] = []
         for entry in self.historical_data:
-            all_numbers.extend(entry['numbers'])
+            all_numbers.extend(entry["numbers"])
 
-        frequency = Counter(all_numbers)
+        frequency: Counter = Counter(all_numbers)
 
-        # 2. 최근성 가중치 계산 (최근 회차일수록 높은 가중치)
-        recency_weight = defaultdict(float)
-        total_rounds = len(self.historical_data)
+        recency_weight: defaultdict = defaultdict(float)
+        total_rounds: int = len(self.historical_data)
         for idx, entry in enumerate(self.historical_data):
-            # 최근 회차일수록 높은 가중치 (지수 함수 사용)
             weight = (idx + 1) / total_rounds
-            for num in entry['numbers']:
+            for num in entry["numbers"]:
                 recency_weight[num] += weight
 
-        # 3. 최종 가중치 계산 (빈도 + 최근성)
         self.weights = {}
         for num in range(1, 46):
             freq_score = frequency.get(num, 0) / len(self.historical_data)
             recency_score = recency_weight.get(num, 0) / total_rounds
-
-            # 가중치 = 빈도(60%) + 최근성(40%)
             self.weights[num] = (freq_score * 0.6) + (recency_score * 0.4)
 
         self.log.info("가중치 계산 완료")
 
-        # 상위 10개 번호 로깅
         top_numbers = sorted(self.weights.items(), key=lambda x: x[1], reverse=True)[:10]
         self.log.info(f"가중치 상위 10개 번호: {top_numbers}")
 
-    def receiving_input(self):
-        # lotto_num = list(map(int, raw_input("번호를 입력해 주세요 (종료하려면 0을 입력해 주세요) : ").split()))
-        input_list = input("번호를 입력해 주세요: ").strip().split(' ')
-        print('')
-        for value in input_list:
-            if value in self.exit_list:
-                print("#########################################################################")
-                print("#                         프로그램을 종료합니다                         #")
-                print("#########################################################################\n")
+    def receiving_input(self) -> list[str]:
+        """사용자로부터 번호를 입력받아 처리합니다.
+
+        종료 명령어 입력 시 sys.exit(0)으로 프로그램을 종료합니다.
+        AUTO 또는 빈 입력 시 빈 리스트를 반환하여 자동 생성 모드로 진행합니다.
+
+        Returns:
+            list[str]: 입력된 번호 문자열 목록. 자동 생성 요청 시 빈 리스트.
+        """
+        raw: str = input("번호를 입력해 주세요: ").strip()
+        print("")
+
+        # 종료 명령어 확인
+        if raw in self.exit_list:
+            print()
+            _print_banner("프로그램을 종료합니다  👋", _YELLOW)
+            print()
+            sys.exit(0)
+
+        # 자동 생성 또는 빈 입력 확인
+        if raw == "" or raw.upper() == self.auto_str:
+            return []
+
+        # 개별 값 파싱
+        tokens: list[str] = raw.split()
+        for token in tokens:
+            if token in self.exit_list:
+                print()
+                _print_banner("프로그램을 종료합니다  👋", _YELLOW)
+                print()
                 sys.exit(0)
-            elif value.upper() == self.auto_str or value == '':
-                input_list = []
-        # 결과 값 return
-        return input_list
+            if token.upper() == self.auto_str:
+                return []
+
+        return tokens
 
     @staticmethod
-    def check_num(num_list):
-        try:
-            invalid_num = list()
-            idx = 0
-            for _ in range(0, len(num_list)):
-                if num_list[idx] < 0 or num_list[idx] > 45:
-                    invalid_num.append(num_list[idx])
-                    del num_list[idx]
-                else:
-                    idx += 1
-            invalid_num.sort()
-            return num_list, invalid_num
-        except Exception:
-            err_str = traceback.format_exc()
-            print(err_str)
+    def check_num(num_list: list[int]) -> tuple[list[int], list[int]]:
+        """번호 목록에서 유효 번호(1~45)와 무효 번호를 분리합니다.
 
-    def weighted_sample_without_replacement(self, population, weights, k):
+        Args:
+            num_list (list[int]): 검증할 번호 목록.
+
+        Returns:
+            tuple[list[int], list[int]]: (유효 번호 목록, 무효 번호 목록).
+                무효 번호 목록은 오름차순으로 정렬됩니다.
         """
-        가중치 기반으로 중복 없이 k개의 샘플을 선택합니다.
+        valid_nums: list[int] = []
+        invalid_nums: list[int] = []
+        for num in num_list:
+            if 1 <= num <= 45:
+                valid_nums.append(num)
+            else:
+                invalid_nums.append(num)
+        invalid_nums.sort()
+        return valid_nums, invalid_nums
+
+    def weighted_sample_without_replacement(
+        self,
+        population: list[int],
+        weights: list[float],
+        k: int,
+    ) -> list[int]:
+        """가중치 기반으로 중복 없이 k개의 샘플을 선택합니다.
+
+        Args:
+            population (list[int]): 선택 대상 번호 목록.
+            weights (list[float]): 각 번호에 대응하는 가중치 목록.
+            k (int): 선택할 개수.
+
+        Returns:
+            list[int]: 가중치 기반으로 선택된 번호 목록 (중복 없음).
         """
-        selected = []
+        selected: list[int] = []
         pop = list(population)
         wts = list(weights)
 
         for _ in range(k):
             if not pop:
                 break
-            # 가중치 기반으로 1개 선택
             chosen = choices(pop, weights=wts, k=1)[0]
             idx = pop.index(chosen)
-
-            # 선택된 항목 추가 및 제거
             selected.append(chosen)
             pop.pop(idx)
             wts.pop(idx)
 
         return selected
 
-    def lotto_num_generator(self, num_list):
+    def lotto_num_generator(self, num_list: list[int]) -> list[int]:
+        """역대 당첨번호를 분석하여 확률이 높은 번호를 추천합니다.
+
+        수동 입력 번호는 유지하고, 나머지는 가중치 기반으로 자동 선택합니다.
+        결과는 오름차순으로 정렬됩니다.
+
+        Args:
+            num_list (list[int]): 사용자가 입력한 번호 목록 (0~6개).
+
+        Returns:
+            list[int]: 정렬된 로또 번호 6개.
+
+        Raises:
+            Exception: 생성된 번호 개수가 6개가 아닌 경우.
         """
-        역대 당첨번호를 분석하여 확률이 높은 번호를 추천합니다.
-        - 수동 입력 번호는 유지
-        - 나머지는 가중치 기반으로 자동 선택
-        - 결과는 오름차순으로 정렬
-        """
-        # 1~45 이외의 숫자 제거
         re_num_list, invalid_num = self.check_num(num_list)
         if len(invalid_num) > 0:
-            print("$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$")
-            print("$        유효 하지 않은 숫자를 제외하고 행운의 번호를 생성합니다.       $")
-            print('$\t\t---> {0}'.format(invalid_num))
-            print("$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$\n")
+            print(
+                f"  {_BG_YELLOW}\033[30m{_BOLD}  ⚠  유효하지 않은 번호는 제외합니다: {invalid_num}  {_R}\n"
+            )
 
-        # 입력된 번호를 제외한 사용 가능한 번호 목록
         valid_num_set = set(range(1, 46))
         available_numbers = list(valid_num_set - set(re_num_list))
 
-        # 필요한 추가 번호 개수 계산
         remaining_count = 6 - len(re_num_list)
 
         if remaining_count <= 0:
-            # 이미 6개 이상 입력된 경우
             lotto_num = re_num_list[:6]
         elif self.weights:
-            # 가중치가 있는 경우: 역대 당첨번호 분석 기반 추천
-            # 사용 가능한 번호들의 가중치 추출
             available_weights = [self.weights.get(num, 0.001) for num in available_numbers]
-
-            # 가중치 기반으로 중복 없이 선택
             selected = self.weighted_sample_without_replacement(
                 available_numbers,
                 available_weights,
-                remaining_count
+                remaining_count,
             )
-
-            # 입력 번호 + 선택된 번호
             lotto_num = re_num_list + selected
 
-            # 로그 출력
             if len(re_num_list) > 0:
                 self.log.info(f"수동 입력: {re_num_list}, 가중치 기반 추천: {selected}")
             else:
                 self.log.info(f"완전 자동 (가중치 기반): {selected}")
         else:
-            # 가중치가 없는 경우: 기존 랜덤 방식
             selected = sample(available_numbers, remaining_count)
             lotto_num = re_num_list + selected
             self.log.warning("가중치 없음 - 랜덤 방식 사용")
 
-        # 최종 검증
         if len(lotto_num) != 6:
-            raise Exception(f'Error: 생성된 번호 개수가 {len(lotto_num)}개입니다 (6개 필요)')
+            raise Exception(f"Error: 생성된 번호 개수가 {len(lotto_num)}개입니다 (6개 필요)")
 
-        # 낮은 숫자부터 순차적으로 정렬
         lotto_num.sort()
         return lotto_num
 
-    def run(self):
-        # conf = config.LottoConfig
-        self.log.info("[START] Lotto number generator ...\n")
-        print("#########################################################################")
-        print('#                    로또 번호 추천 시스템 v2.0                         #')
-        print("#########################################################################\n")
+    def run(self) -> None:
+        """로또 번호 추천 시스템 메인 루프를 실행합니다."""
+        self.log.info("[START] Lotto number generator ...")
+        print()
+        _print_banner("🎰  로또 번호 추천 시스템  v2.0  🎰", _CYAN)
+        print()
 
-        # 역대 당첨 번호 데이터 로드 및 업데이트
-        print("역대 당첨번호 데이터 확인 중...")
+        print(f"  {_YELLOW}▶{_R} 역대 당첨번호 데이터 확인 중...")
 
         if self.load_and_update_data():
-            print(f"\n✓ 총 {len(self.historical_data)}개 회차 데이터 준비 완료")
+            print(
+                f"  {_GREEN}✔{_R} 총 {_BOLD}{len(self.historical_data)}{_R}개 회차 데이터 준비 완료"
+            )
             self.calculate_weights()
-            print("✓ 가중치 계산 완료\n")
+            print(f"  {_GREEN}✔{_R} 가중치 계산 완료\n")
 
-            # 가중치 상위 번호 표시
-            top_numbers = sorted(self.weights.items(), key=lambda x: x[1], reverse=True)[:10]
-            print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-            print("추천 가중치 상위 10개 번호:")
-            for num, weight in top_numbers:
-                print(f"  번호 {num:2d}: {weight:.4f}")
-            print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+            top_numbers = sorted(
+                self.weights.items(), key=lambda x: x[1], reverse=True
+            )[:10]
+
+            # 가중치 상위 10개 번호를 번호 버블로 출력
+            print(f"  {_BOLD}{_MAGENTA}[ 가중치 상위 10개 번호 ]{_R}")
+            _print_divider(_DIM)
+            balls = ""
+            for rank, (num, _weight) in enumerate(top_numbers, 1):
+                balls += f"  {_lotto_ball(num)}"
+                if rank % 5 == 0:
+                    print(balls)
+                    balls = ""
+            if balls:
+                print(balls)
+            _print_divider(_DIM)
+            print()
         else:
-            print("⚠ 데이터 수집 실패. 기본 랜덤 모드로 실행합니다.\n")
+            print(f"\n  {_RED}✘{_R} 데이터 수집 실패. 기본 랜덤 모드로 실행합니다.\n")
 
-        print("#########################################################################")
-        print('#                6개 자동 선택 Command: AUTO, Auto, auto                #')
-        print('#               프로그램 종료 Command: exit, bye, quit, q               #')
-        print('#                       중복 값은 제거됩니다.                           #')
-        print("#########################################################################\n")
+        _print_box(
+            [
+                f"{'자동 선택':>6}  →  AUTO / auto / (빈 입력)",
+                f"{'종료':>6}  →  exit / bye / quit / q / 0",
+                f"{'수동 입력':>6}  →  번호를 스페이스로 구분하여 입력  (예: 3 17 29)",
+                f"{'참고':>6}  →  중복 값은 자동으로 제거됩니다",
+            ],
+            _BLUE,
+        )
+        print()
         while True:
             try:
-                # 입력 값 받기
+                print(f"{_CYAN}▶{_R} ", end="")
                 input_list = self.receiving_input()
-                # 중복 값 제거, string -> int 변환
                 num_list = list(map(int, set(input_list)))
-                # 입력 된 수의 개수 확인
                 if len(num_list) > 6:
-                    print("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
-                    print("X                      6개 까지만 입력 가능합니다.                      X")
-                    print("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\n")
+                    print(
+                        f"  {_BG_RED}{_BOLD}  ✘  6개까지만 입력할 수 있습니다  {_R}\n"
+                    )
                     continue
-                # 유효 숫자 확인 및 난수 생성
+
+                # 방어 코드: check_num 결과 검증 후 번호 생성
                 lotto_num = self.lotto_num_generator(num_list)
-                # Logging
+                if lotto_num is None:
+                    self.log.error("번호 생성 실패: lotto_num_generator가 None을 반환했습니다.")
+                    continue
+
                 self.log.info("행운의 숫자: {}".format(lotto_num))
-                print('')
+                _print_lotto_result(lotto_num)
             except KeyboardInterrupt:
-                print("\n\n사용자 강제 종료 ..\n")
+                print(f"\n\n  {_YELLOW}사용자 강제 종료{_R}\n")
                 sys.exit(0)
             except ValueError:
-                print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@")
-                print("@        숫자가 아닌 문자가 포함되어 있습니다. 다시 입력해 주세요.      @")
-                print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n")
-                pass
+                print(
+                    f"  {_BG_RED}{_BOLD}  ✘  숫자가 아닌 값이 포함되어 있습니다. 다시 입력해 주세요  {_R}\n"
+                )
             except Exception:
                 print(traceback.format_exc())
-                pass
 
 
 ########
 # main #
 ########
-if __name__ == '__main__':
+if __name__ == "__main__":
     lotto = Lotto()
     lotto.run()

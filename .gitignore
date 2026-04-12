@@ -1,8 +1,53 @@
-logs/*
-__pycache__
-cfg/__pycache__
-lib/__pycache__
+# 로그
+logs/
+*.log
+
+# 파이썬 캐시
+__pycache__/
 *.pyc
+*.pyo
+*.pyd
+
+# 개인 히스토리 데이터 (앱 실행 시 자동 생성)
+data/lotto_history_log.csv
+
+# 빌드 산출물
+dist/
+build/
+*.spec
+app_icon.ico
+dist_package/
+
+# 개인 워크플로우 스크립트
+git_add.sh
+push
+
+# 백업 파일
+back/
+
+# 임시/내부 개발 문서
+workflow_design.md
+workflow_result.md
+workflow_verify.md
+lotto.org
+lib/logger.py.origin
+
+# IDE 설정
+.idea/
+.vscode/
+
+# 테스트 캐시
+.pytest_cache/
+
+# 루트 레벨 임시 테스트 파일
+test_csv_cache.py
+test_full_data.py
+test_incremental_update.py
+test_lotto.py
+test_weight_consistency.py
+
+# 보안
 *.pem
 *.ppk
 *.swp
+*.env
