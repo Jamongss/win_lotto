@@ -6,7 +6,7 @@
 ; ============================================================
 
 #define MyAppName      "LottoApp"
-#define MyAppVersion   "1.0.0"
+#define MyAppVersion   "2.2.1"
 #define MyAppPublisher "Jamong"
 #define MyAppExeName   "lotto_app.exe"
 #define MyAppId        "A3C7B2E1-9F4D-4A2B-8E1C-LottoApp00001"

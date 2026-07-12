@@ -4,8 +4,8 @@
 """Lotto 번호 추천 시스템."""
 
 __author__ = "Jamong"
-__date__ = "creation: 2022-05-27, update: 2025-02-01"
-__version__ = "2.0"
+__date__ = "creation: 2022-05-27, update: 2026-05-16"
+__version__ = "2.2.1"
 
 ###########
 # imports #
@@ -21,6 +21,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from cfg import config
 from lib import color_logger
+from lib import bias as bias_module
 
 ##########
 # colors #
@@ -154,6 +155,7 @@ class Lotto:
         base_url (str): 로또 홈페이지 기본 URL.
         historical_data (list[dict]): 역대 당첨번호 데이터.
         weights (dict[int, float]): 번호별 가중치.
+        bias_info (bias_module.BiasInfo | None): 달 위상·날씨 정보 (표시 전용, v2.1.0).
         session (requests.Session): HTTP 세션.
         data_dir (str): 데이터 저장 디렉토리 절대 경로.
         data_file (str): CSV 파일 절대 경로.
@@ -183,6 +185,7 @@ class Lotto:
         self.base_url: str = "https://www.dhlottery.co.kr/"
         self.historical_data: list[dict] = []
         self.weights: dict[int, float] = {}
+        self.bias_info: bias_module.BiasInfo | None = None
         self.session: requests.Session = self._create_session(
             progress_callback=progress_callback
         )
@@ -575,41 +578,94 @@ class Lotto:
             return None
 
     def calculate_weights(self) -> None:
-        """과거 데이터를 기반으로 각 번호의 가중치를 계산합니다.
+        """과거 데이터를 기반으로 각 번호의 가중치를 계산합니다 (v2.2.0).
 
-        가중치 계산 요소:
-            - 출현 빈도: 전체 추첨에서 번호가 등장한 비율
-            - 최근성: 최근 회차일수록 높은 가중치 적용
+        3축 합산 방식 — 합 = 1.0:
+            - 균등 베이스 (20%): 모든 번호에 동일한 기본 점수
+            - 출현 빈도 (40%): 전체 추첨 중 등장 비율
+            - 최근성 (40%): 최근 회차일수록 가중
 
-        최종 가중치 = 빈도(60%) + 최근성(40%)
+        v2.1.x 의 콜드 보정(최근 N 회차 미출현 번호 부스트)은 도박사의 오류이며
+        적중률에 효과가 없음이 백테스트로 확인되어 v2.2.0 에서 제거되었다.
+
+        달 위상·날씨 바이어스는 self.bias_info 로만 노출되며,
+        실제 가중치에는 곱해지지 않는다 (사용자 결정, v2.1.0).
         """
         if not self.historical_data:
             self.log.warning("과거 데이터가 없습니다.")
             return
 
+        cfg = config.LottoConfig
+        total_rounds: int = len(self.historical_data)
         all_numbers: list[int] = []
         for entry in self.historical_data:
             all_numbers.extend(entry["numbers"])
-
         frequency: Counter = Counter(all_numbers)
 
-        recency_weight: defaultdict = defaultdict(float)
-        total_rounds: int = len(self.historical_data)
+        recency_raw: defaultdict = defaultdict(float)
         for idx, entry in enumerate(self.historical_data):
-            weight = (idx + 1) / total_rounds
+            w = (idx + 1) / total_rounds
             for num in entry["numbers"]:
-                recency_weight[num] += weight
+                recency_raw[num] += w
+
+        freq_max = max(frequency.values()) if frequency else 1
+        recency_max = max(recency_raw.values()) if recency_raw else 1.0
+
+        w_uni = getattr(cfg, "weight_uniform", 0.20)
+        w_freq = getattr(cfg, "weight_frequency", 0.40)
+        w_rec = getattr(cfg, "weight_recency", 0.40)
 
         self.weights = {}
         for num in range(1, 46):
-            freq_score = frequency.get(num, 0) / len(self.historical_data)
-            recency_score = recency_weight.get(num, 0) / total_rounds
-            self.weights[num] = (freq_score * 0.6) + (recency_score * 0.4)
+            freq_norm = frequency.get(num, 0) / freq_max
+            rec_norm = recency_raw.get(num, 0.0) / recency_max
+            self.weights[num] = (
+                w_uni
+                + freq_norm * w_freq
+                + rec_norm * w_rec
+            )
 
-        self.log.info("가중치 계산 완료")
+        self._collect_bias_info()
 
+        self.log.info("가중치 계산 완료 (v2.2.0 3축 모델)")
         top_numbers = sorted(self.weights.items(), key=lambda x: x[1], reverse=True)[:10]
         self.log.info(f"가중치 상위 10개 번호: {top_numbers}")
+
+    def _collect_bias_info(self) -> None:
+        """달 위상·날씨 바이어스를 self.bias_info 에 수집한다 (표시 전용, v2.1.0).
+
+        v2.0.0 까지는 self.weights 에 곱했으나, 추첨 분포 왜곡을 피하기 위해
+        v2.1.0 부터는 가중치에 영향을 주지 않고 UI 표시 용도로만 보관한다.
+        """
+        cfg = config.LottoConfig
+        if not getattr(cfg, "bias_enabled", False):
+            self.bias_info = None
+            return
+
+        data_dir = getattr(self, "data_dir", None)
+        cache_path = (
+            os.path.join(data_dir, cfg.bias_cache_file_name) if data_dir else None
+        )
+        try:
+            self.bias_info = bias_module.get_bias(
+                cache_path=cache_path,
+                timeout=cfg.bias_api_timeout,
+                lat=cfg.bias_latitude,
+                lon=cfg.bias_longitude,
+                use_weather=cfg.bias_use_weather,
+                use_moon=cfg.bias_use_moon,
+            )
+        except Exception as exc:
+            self.log.warning(f"바이어스 조회 실패: {exc}")
+            self.bias_info = None
+            return
+
+        if self.bias_info:
+            self.log.info(
+                f"바이어스 정보 [{self.bias_info.source}]: {self.bias_info.summary}"
+            )
+            for line in self.bias_info.reason_lines:
+                self.log.info(f"  · {line}")
 
     def receiving_input(self) -> list[str]:
         """사용자로부터 번호를 입력받아 처리합니다.
@@ -755,7 +811,7 @@ class Lotto:
         """로또 번호 추천 시스템 메인 루프를 실행합니다."""
         self.log.info("[START] Lotto number generator ...")
         print()
-        _print_banner("🎰  로또 번호 추천 시스템  v2.0  🎰", _CYAN)
+        _print_banner("🎰  로또 번호 추천 시스템  v2.2  🎰", _CYAN)
         print()
 
         print(f"  {_YELLOW}▶{_R} 역대 당첨번호 데이터 확인 중...")
@@ -766,6 +822,20 @@ class Lotto:
             )
             self.calculate_weights()
             print(f"  {_GREEN}✔{_R} 가중치 계산 완료\n")
+
+            if self.bias_info and self.bias_info.source != "fallback":
+                print(f"  {_BOLD}{_MAGENTA}[ 오늘의 테마 ]{_R}  {self.bias_info.summary}")
+
+                cfg = config.LottoConfig
+                w_uni = int(getattr(cfg, "weight_uniform", 0.20) * 100)
+                w_freq = int(getattr(cfg, "weight_frequency", 0.40) * 100)
+                w_rec = int(getattr(cfg, "weight_recency", 0.40) * 100)
+                print(
+                    f"  {_BOLD}{_CYAN}🎯 실제 추첨:{_R}  "
+                    f"균등 {w_uni}%  ·  빈도 {w_freq}%  ·  "
+                    f"최근성 {w_rec}%"
+                )
+                print()
 
             top_numbers = sorted(
                 self.weights.items(), key=lambda x: x[1], reverse=True

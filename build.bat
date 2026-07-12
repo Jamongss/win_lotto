@@ -156,7 +156,7 @@ echo.
 echo ============================================================
 echo  [OK] Build complete!
 echo.
-echo  Installer: %~dp0dist_package\LottoApp_Setup_1.0.0.exe
+echo  Installer: %~dp0dist_package\LottoApp_Setup_2.2.1.exe
 echo.
 echo  Requirements for target PC:
 echo    - Windows 10 / 11 (64-bit)
