@@ -14,15 +14,17 @@ import os
 import sys
 import threading
 import tkinter as tk
+from datetime import datetime
 from typing import Optional
 
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from cfg import config
+from lib.single_instance import SingleInstanceGuard
 
 __author__ = "Jamong"
-__version__ = "1.0.0"
+__version__ = "2.2.1"
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +115,121 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     """
     h = hex_color.lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
+    """(R,G,B) 튜플을 '#RRGGBB' 문자열로 변환한다."""
+    r, g, b = rgb
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _render_emoji_image(
+    emoji: str,
+    size: int,
+    parent_bg: str,
+    scale: int = 2,
+) -> Optional[ImageTk.PhotoImage]:
+    """이모지 1개를 컬러로 렌더링하여 PhotoImage 로 반환한다.
+
+    PIL 은 Segoe UI Emoji (Windows 내장 컬러 이모지 폰트) 의 COLR/CPAL 을
+    읽어 컬러 글리프를 그려준다. tkinter Label 은 이 이미지를 통해 컬러
+    이모지를 표시할 수 있다 (Tk 자체는 컬러 이모지를 지원하지 않음).
+
+    Args:
+        emoji (str): 렌더링할 이모지 문자.
+        size (int): 최종 이미지 크기 (픽셀, 정사각).
+        parent_bg (str): 부모 위젯 배경 HEX (이미지 배경으로 사용).
+        scale (int): 슈퍼샘플링 배율 (컬러 이모지 비트맵은 2배면 충분).
+
+    Returns:
+        ImageTk.PhotoImage | None: 렌더링된 이미지. 컬러 이모지 폰트를
+            찾지 못하면 None 반환.
+    """
+    # Windows 컬러 이모지 폰트 우선, Linux 폴백은 Noto Color Emoji
+    color_emoji_fonts = (
+        "C:/Windows/Fonts/seguiemj.ttf",
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/Library/Fonts/Apple Color Emoji.ttc",
+        "/System/Library/Fonts/Apple Color Emoji.ttc",
+    )
+
+    hi = size * scale
+    # 컬러 이모지 비트맵 크기는 고정 (예: Segoe UI Emoji 는 기본 137px)
+    # PIL 이 내부에서 스케일링하되, 요청 크기를 hi 로 줘야 선명해진다
+    font = None
+    for path in color_emoji_fonts:
+        try:
+            font = ImageFont.truetype(path, hi, layout_engine=ImageFont.Layout.RAQM)
+            break
+        except (IOError, OSError, AttributeError):
+            try:
+                font = ImageFont.truetype(path, hi)
+                break
+            except (IOError, OSError):
+                continue
+
+    if font is None:
+        return None
+
+    parent_rgb = _hex_to_rgb(parent_bg)
+    img = Image.new("RGBA", (hi, hi), parent_rgb + (255,))
+    draw = ImageDraw.Draw(img)
+
+    # embedded_color=True 가 COLR/CPAL 또는 CBDT/CBLC 테이블을 사용하도록 함
+    try:
+        bbox = draw.textbbox((0, 0), emoji, font=font, embedded_color=True)
+    except TypeError:
+        # 구버전 PIL
+        bbox = draw.textbbox((0, 0), emoji, font=font)
+
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    tx = (hi - tw) // 2 - bbox[0]
+    ty = (hi - th) // 2 - bbox[1]
+
+    try:
+        draw.text((tx, ty), emoji, font=font, embedded_color=True)
+    except TypeError:
+        draw.text((tx, ty), emoji, font=font)
+
+    img = img.resize((size, size), Image.LANCZOS)
+    return ImageTk.PhotoImage(img)
+
+
+def _temperature_to_color(temperature: Optional[float]) -> str:
+    """섭씨 기온을 배지 배경색(HEX) 으로 변환한다.
+
+    config.TEMP_COLOR_STOPS 의 (temp, color) 스톱들을 선형 보간한다.
+    극값을 벗어나면 양끝 색상을 그대로 사용.
+
+    Args:
+        temperature (float | None): 섭씨 기온. None 이면 중립 회색 반환.
+
+    Returns:
+        str: '#RRGGBB' 형식의 HEX 색상.
+    """
+    if temperature is None:
+        return "#4A5568"
+
+    stops = config.TEMP_COLOR_STOPS
+    if temperature <= stops[0][0]:
+        return stops[0][1]
+    if temperature >= stops[-1][0]:
+        return stops[-1][1]
+
+    for i in range(len(stops) - 1):
+        t_lo, c_lo = stops[i]
+        t_hi, c_hi = stops[i + 1]
+        if t_lo <= temperature <= t_hi:
+            ratio = (temperature - t_lo) / (t_hi - t_lo) if t_hi != t_lo else 0.0
+            rgb_lo = _hex_to_rgb(c_lo)
+            rgb_hi = _hex_to_rgb(c_hi)
+            mixed = tuple(
+                int(round(rgb_lo[k] + (rgb_hi[k] - rgb_lo[k]) * ratio))
+                for k in range(3)
+            )
+            return _rgb_to_hex(mixed)
+    return stops[-1][1]
 
 
 def _render_ball_image(
@@ -261,7 +378,8 @@ class LottoApp(ctk.CTk):
         self.configure(fg_color=config.UI_BG_COLOR)
 
         self.lotto: Optional[object] = None
-        self._history: list[list[int]] = []
+        # _history 엔트리 형식: {"timestamp": "YYYY-MM-DD HH:MM:SS", "numbers": [int,...]}
+        self._history: list[dict] = []
         self._result_balls: list[LottoBall] = []
         self._top_balls: list[LottoBall] = []
         self._history_rows: list[ctk.CTkFrame] = []
@@ -272,12 +390,27 @@ class LottoApp(ctk.CTk):
         self._auto_btn: Optional[ctk.CTkButton] = None
         self._num_entry: Optional[ctk.CTkEntry] = None
         self._history_container: Optional[ctk.CTkFrame] = None
+        # 바이어스 요약 위젯들 (v2.0.0 컬러 이모지 지원)
+        self._moon_emoji_label: Optional[tk.Label] = None
+        self._moon_text_label: Optional[ctk.CTkLabel] = None
+        self._bias_sep1: Optional[ctk.CTkLabel] = None
+        self._weather_emoji_label: Optional[tk.Label] = None
+        self._weather_text_label: Optional[ctk.CTkLabel] = None
+        self._bias_temp_label: Optional[ctk.CTkLabel] = None
+        self._bias_emoji_size: int = 24
+        self._bias_emoji_photos: dict = {}
+        self._scroll_frame: Optional[ctk.CTkScrollableFrame] = None
 
         self._loading_msg: str = ""  # 콜백에서 설정한 최신 상태 메시지
-        self._history_file: str = os.path.join(_get_runtime_dir(), "data", "lotto_history_log.csv")
+        self._history_file: str = os.path.join(
+            _get_runtime_dir(), "data", "lotto_history_log.csv"
+        )
 
         self._build_ui()
         self._load_history()  # 이전 히스토리 복원
+        # 콘텐츠 실제 크기에 맞춰 창 높이 자동 조정 (v2.1.1)
+        # 카드 추가/제거에 따라 잘림 없이 모든 내용이 보이도록 한다.
+        self.after(50, self._autofit_window)
         self._start_loading()
 
     # ------------------------------------------------------------------
@@ -285,18 +418,36 @@ class LottoApp(ctk.CTk):
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
-        """전체 UI 섹션을 순서대로 빌드한다."""
+        """전체 UI 섹션을 순서대로 빌드한다.
+
+        창 크기가 작아져도 내용이 잘리지 않도록 상태바를 제외한 모든 카드를
+        CTkScrollableFrame 안에 배치한다. 상태바는 하단에 고정.
+        """
+        # 상태바를 먼저 하단에 고정 (pack 순서상 scroll frame 보다 먼저 해야 함)
+        self._build_status_bar()
+
+        # 나머지 카드를 담을 스크롤 프레임
+        self._scroll_frame = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent",
+            scrollbar_button_color=config.UI_BTN_BG,
+            scrollbar_button_hover_color=config.UI_BTN_HOVER,
+        )
+        self._scroll_frame.pack(fill="both", expand=True)
+
         self._build_header()
+        self._build_bias_card()
         self._build_top_numbers_card()
         self._build_input_card()
         self._build_result_card()
         self._build_history_card()
-        self._build_status_bar()
 
     def _build_header(self) -> None:
         """헤더 섹션: 타이틀 + 버전 레이블."""
-        header_frame = ctk.CTkFrame(self, fg_color="transparent")
-        header_frame.pack(fill="x", padx=config.CARD_PADX, pady=(16, config.SECTION_PADY))
+        header_frame = ctk.CTkFrame(self._scroll_frame, fg_color="transparent")
+        header_frame.pack(
+            fill="x", padx=config.CARD_PADX, pady=(16, config.SECTION_PADY)
+        )
 
         title_label = ctk.CTkLabel(
             header_frame,
@@ -314,10 +465,212 @@ class LottoApp(ctk.CTk):
         )
         version_label.pack(side="right", padx=(0, 4))
 
+    def _build_bias_card(self) -> None:
+        """오늘의 바이어스 카드: 달 위상 · 날씨 요약 + 이유 한 줄 (v2.0.0).
+
+        데이터 로딩 전에는 중립 텍스트로 표시되고, 로딩 완료 후
+        `_display_bias_info()` 에서 실제 값으로 갱신된다.
+        이모지는 컬러 이모지 폰트로 PIL 이미지를 만들어 tk.Label 에 붙여
+        tkinter 의 흑백 이모지 한계를 우회한다. 온도 텍스트에는 기온별
+        그라디언트 색상을 입힌다.
+        """
+        card = ctk.CTkFrame(
+            self._scroll_frame,
+            fg_color=config.UI_CARD_COLOR,
+            corner_radius=config.CARD_CORNER_RADIUS,
+        )
+        card.pack(fill="x", padx=config.CARD_PADX, pady=config.SECTION_PADY)
+
+        label = ctk.CTkLabel(
+            card,
+            text="오늘의 테마",
+            font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE),
+            text_color=config.UI_SUB_FG_COLOR,
+        )
+        label.pack(anchor="w", padx=12, pady=(10, 2))
+
+        # 요약 라인: [달 이모지 이미지] 상현 · [날씨 이모지 이미지] 맑음 · 10°C
+        summary_row = ctk.CTkFrame(card, fg_color="transparent")
+        summary_row.pack(anchor="w", padx=12, pady=(0, 2), fill="x")
+
+        emoji_size = config.UI_FONT_SIZE_LARGE + 8  # 폰트보다 약간 크게
+
+        self._moon_emoji_label = tk.Label(
+            summary_row,
+            bg=config.UI_CARD_COLOR,
+            bd=0,
+            highlightthickness=0,
+        )
+        self._moon_emoji_label.pack(side="left", padx=(0, 4))
+
+        self._moon_text_label = ctk.CTkLabel(
+            summary_row,
+            text="테마 정보 수집 중...",
+            font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE_LARGE, "bold"),
+            text_color=config.UI_FG_COLOR,
+        )
+        self._moon_text_label.pack(side="left")
+
+        self._bias_sep1 = ctk.CTkLabel(
+            summary_row,
+            text=" · ",
+            font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE_LARGE, "bold"),
+            text_color=config.UI_SUB_FG_COLOR,
+        )
+        self._bias_sep1.pack(side="left")
+        self._bias_sep1.pack_forget()  # 데이터 로딩 전 숨김
+
+        self._weather_emoji_label = tk.Label(
+            summary_row,
+            bg=config.UI_CARD_COLOR,
+            bd=0,
+            highlightthickness=0,
+        )
+        self._weather_emoji_label.pack(side="left", padx=(0, 4))
+        self._weather_emoji_label.pack_forget()
+
+        self._weather_text_label = ctk.CTkLabel(
+            summary_row,
+            text="",
+            font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE_LARGE, "bold"),
+            text_color=config.UI_FG_COLOR,
+        )
+        self._weather_text_label.pack(side="left")
+        self._weather_text_label.pack_forget()
+
+        self._bias_temp_label = ctk.CTkLabel(
+            summary_row,
+            text="",
+            font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE_LARGE, "bold"),
+            text_color=config.UI_FG_COLOR,
+        )
+        self._bias_temp_label.pack(side="left")
+
+        # 추첨 모델 라인 — 실제 추첨에 적용되는 가중치 3축 비율 (v2.2.0)
+        cfg = config.LottoConfig
+        w_uni = int(getattr(cfg, "weight_uniform", 0.20) * 100)
+        w_freq = int(getattr(cfg, "weight_frequency", 0.40) * 100)
+        w_rec = int(getattr(cfg, "weight_recency", 0.40) * 100)
+        model_text = (
+            f"🎯 실제 추첨:  균등 {w_uni}%  ·  빈도 {w_freq}%  ·  " f"최근성 {w_rec}%"
+        )
+        self._bias_model_label = ctk.CTkLabel(
+            card,
+            text=model_text,
+            font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE),
+            text_color=config.UI_SUB_FG_COLOR,
+            justify="left",
+            wraplength=config.APP_WIDTH - 3 * config.CARD_PADX - 24,
+        )
+        self._bias_model_label.pack(anchor="w", padx=12, pady=(0, 10))
+
+        self._bias_emoji_size = emoji_size
+        self._bias_emoji_photos: dict[str, ImageTk.PhotoImage] = {}
+
+    def _set_emoji_image(self, label: tk.Label, emoji: str, key: str) -> bool:
+        """tk.Label 에 컬러 이모지 이미지를 설정한다.
+
+        Args:
+            label: 이모지를 넣을 Label 위젯.
+            emoji: 렌더링할 이모지 문자.
+            key: _bias_emoji_photos 에 저장할 키 (GC 방지용).
+
+        Returns:
+            bool: 렌더링 성공 여부. 실패 시 텍스트 fallback 필요.
+        """
+        if not emoji:
+            label.configure(image="", text="")
+            return True
+
+        photo = _render_emoji_image(
+            emoji=emoji,
+            size=self._bias_emoji_size,
+            parent_bg=config.UI_CARD_COLOR,
+        )
+        if photo is None:
+            # 컬러 이모지 폰트가 없으면 그냥 텍스트로 표시 (흑백 fallback)
+            label.configure(image="", text=emoji)
+            return False
+
+        self._bias_emoji_photos[key] = photo  # GC 방지용 보유
+        label.configure(image=photo, text="")
+        return True
+
+    def _display_bias_info(self) -> None:
+        """Lotto 인스턴스의 bias_info 로 바이어스 카드 텍스트를 갱신한다.
+
+        이모지는 PIL 컬러 렌더링, 온도는 기온별 그라디언트 색상으로 처리.
+        순서 보장을 위해 매번 모든 위젯을 pack_forget 한 뒤 올바른 순서로
+        다시 pack 한다: [달🌓] 상현 · [날씨☀] 맑음 · 10°C
+        """
+        if not self._moon_text_label:
+            return
+        bias_info = getattr(self.lotto, "bias_info", None) if self.lotto else None
+
+        # 1단계: 모든 요약 위젯을 일단 숨김
+        for widget in (
+            self._moon_emoji_label,
+            self._moon_text_label,
+            self._bias_sep1,
+            self._weather_emoji_label,
+            self._weather_text_label,
+            self._bias_temp_label,
+        ):
+            if widget is not None:
+                widget.pack_forget()
+
+        # 바이어스 없음 / 비활성
+        if bias_info is None or not getattr(bias_info, "summary", ""):
+            self._moon_emoji_label.configure(image="", text="")
+            self._moon_text_label.configure(
+                text="테마 정보 없음", text_color=config.UI_FG_COLOR
+            )
+            self._moon_text_label.pack(side="left")
+            return
+
+        # 2단계: 좌→우 순서대로 다시 pack (이 순서가 화면 표시 순서)
+
+        # (A) 달 이모지 + 위상 이름
+        self._set_emoji_image(
+            self._moon_emoji_label, bias_info.phase_icon or "", "moon"
+        )
+        self._moon_emoji_label.pack(side="left", padx=(0, 4))
+
+        self._moon_text_label.configure(
+            text=bias_info.phase_name or "",
+            text_color=config.UI_FG_COLOR,
+        )
+        self._moon_text_label.pack(side="left")
+
+        # (B) 날씨 이모지 + 이름 (있을 때만)
+        if bias_info.weather_name:
+            self._bias_sep1.pack(side="left")
+
+            self._set_emoji_image(
+                self._weather_emoji_label, bias_info.weather_icon or "", "weather"
+            )
+            self._weather_emoji_label.pack(side="left", padx=(0, 4))
+
+            self._weather_text_label.configure(
+                text=bias_info.weather_name,
+                text_color=config.UI_FG_COLOR,
+            )
+            self._weather_text_label.pack(side="left")
+
+        # (C) 온도 텍스트 (기온별 색상) — 항상 맨 오른쪽
+        temp = bias_info.temperature
+        if temp is not None:
+            temp_color = _temperature_to_color(temp)
+            self._bias_temp_label.configure(
+                text=f" · {temp:.0f}°C",
+                text_color=temp_color,
+            )
+            self._bias_temp_label.pack(side="left")
+
     def _build_top_numbers_card(self) -> None:
         """가중치 상위 번호 카드: 상위 10개 번호를 5+5 두 줄로 표시."""
         card = ctk.CTkFrame(
-            self,
+            self._scroll_frame,
             fg_color=config.UI_CARD_COLOR,
             corner_radius=config.CARD_CORNER_RADIUS,
         )
@@ -351,7 +704,7 @@ class LottoApp(ctk.CTk):
     def _build_input_card(self) -> None:
         """입력 카드: Entry + AUTO 버튼 + 생성 버튼."""
         card = ctk.CTkFrame(
-            self,
+            self._scroll_frame,
             fg_color=config.UI_CARD_COLOR,
             corner_radius=config.CARD_CORNER_RADIUS,
         )
@@ -412,7 +765,7 @@ class LottoApp(ctk.CTk):
     def _build_result_card(self) -> None:
         """결과 카드: 생성된 6개 번호를 큰 공으로 표시."""
         card = ctk.CTkFrame(
-            self,
+            self._scroll_frame,
             fg_color=config.UI_CARD_COLOR,
             corner_radius=config.CARD_CORNER_RADIUS,
         )
@@ -443,7 +796,7 @@ class LottoApp(ctk.CTk):
     def _build_history_card(self) -> None:
         """히스토리 카드: 최근 HISTORY_MAX개 결과를 행별로 표시."""
         card = ctk.CTkFrame(
-            self,
+            self._scroll_frame,
             fg_color=config.UI_CARD_COLOR,
             corner_radius=config.CARD_CORNER_RADIUS,
         )
@@ -469,6 +822,58 @@ class LottoApp(ctk.CTk):
             text_color=config.UI_MUTED_FG,
         )
         self._status_label.pack(side="bottom", pady=(4, 10))
+
+    # ------------------------------------------------------------------
+    # 창 크기 자동 조정 (v2.1.1)
+    # ------------------------------------------------------------------
+
+    def _autofit_window(self) -> None:
+        """모든 카드가 잘림 없이 들어오도록 창 높이를 콘텐츠에 맞춘다.
+
+        스크롤 프레임 내부 자식들의 실제 높이를 합산하여 창 높이를 설정한다.
+        화면 해상도 한계는 90% 로 제한하여 작업표시줄 가림을 방지한다.
+        """
+        try:
+            self.update_idletasks()
+            if self._scroll_frame is None:
+                return
+
+            # 스크롤 프레임 내부 콘텐츠 컨테이너의 자식 높이를 모두 합산
+            inner = self._scroll_frame
+            children = []
+            try:
+                children = list(inner.winfo_children())
+                # CTkScrollableFrame 은 내부에 parent_frame 을 두므로 한 단계 더
+                if len(children) == 1 and hasattr(inner, "_parent_frame"):
+                    children = list(inner._parent_frame.winfo_children())
+            except Exception:
+                children = []
+
+            content_height = 0
+            for w in children:
+                try:
+                    content_height += w.winfo_reqheight()
+                    info = w.pack_info() if hasattr(w, "pack_info") else {}
+                    pady = info.get("pady", 0)
+                    if isinstance(pady, tuple):
+                        content_height += sum(int(p) for p in pady)
+                    else:
+                        content_height += int(pady) * 2
+                except Exception:
+                    pass
+
+            status_h = self._status_label.winfo_reqheight() if self._status_label else 0
+            chrome = 60  # 타이틀바 + 여유
+
+            desired = content_height + status_h + chrome
+            screen_h = self.winfo_screenheight()
+            max_h = int(screen_h * 0.90)
+            new_h = max(config.APP_HEIGHT, min(desired, max_h))
+
+            self.geometry(f"{config.APP_WIDTH}x{new_h}")
+        except Exception:
+            # 안전 폴백: 측정 실패 시 기존 크기 유지
+            pass
 
     # ------------------------------------------------------------------
     # 데이터 로딩
@@ -535,6 +940,7 @@ class LottoApp(ctk.CTk):
             self.after(0, lambda: self._on_data_loaded(lotto_instance))
         except Exception as exc:
             import traceback
+
             err_msg = traceback.format_exc()
             # exe 환경에서 콘솔이 없으므로 파일에 저장
             try:
@@ -560,7 +966,10 @@ class LottoApp(ctk.CTk):
             text_color=config.UI_SUCCESS_COLOR,
         )
         self._display_top_numbers()
+        self._display_bias_info()
         self._set_buttons_state("normal")
+        # 바이어스/상위번호 카드 채워진 뒤 다시 한 번 창 높이 재조정
+        self.after(50, self._autofit_window)
 
     def _on_data_error(self, msg: str) -> None:
         """데이터 로딩 실패 시 메인 스레드에서 오류를 표시한다.
@@ -582,11 +991,15 @@ class LottoApp(ctk.CTk):
 
     def _display_top_numbers(self) -> None:
         """가중치 상위 10개 번호를 공 위젯에 반영한다."""
-        if not self.lotto or not hasattr(self.lotto, "weights") or not self.lotto.weights:
+        if (
+            not self.lotto
+            or not hasattr(self.lotto, "weights")
+            or not self.lotto.weights
+        ):
             return
-        top10 = sorted(
-            self.lotto.weights.items(), key=lambda x: x[1], reverse=True
-        )[:10]
+        top10 = sorted(self.lotto.weights.items(), key=lambda x: x[1], reverse=True)[
+            :10
+        ]
         for idx, (num, _weight) in enumerate(top10):
             self._top_balls[idx].update_num(num)
 
@@ -605,44 +1018,70 @@ class LottoApp(ctk.CTk):
         Args:
             numbers (list[int]): 추가할 6개 번호.
         """
-        self._history.insert(0, list(numbers))
+        entry = {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "numbers": list(numbers),
+        }
+        self._history.insert(0, entry)
         if len(self._history) > config.HISTORY_MAX:
             self._history = self._history[: config.HISTORY_MAX]
         self._save_history()
         self._refresh_history()
 
     def _save_history(self) -> None:
-        """히스토리를 CSV 파일로 저장한다."""
+        """히스토리를 CSV 파일로 저장한다.
+
+        형식: timestamp,num1,num2,num3,num4,num5,num6 (헤더 없음, 7컬럼).
+        """
         try:
             import csv as _csv
+
             os.makedirs(os.path.dirname(self._history_file), exist_ok=True)
             with open(self._history_file, "w", newline="", encoding="utf-8") as f:
                 writer = _csv.writer(f)
-                for row in self._history:
-                    writer.writerow(row)
+                for entry in self._history:
+                    writer.writerow([entry["timestamp"], *entry["numbers"]])
         except Exception:
             pass
 
     def _load_history(self) -> None:
-        """CSV 파일에서 히스토리를 복원하고 UI에 반영한다."""
+        """CSV 파일에서 히스토리를 복원하고 UI에 반영한다.
+
+        신규 포맷(timestamp + 6개 번호) 과 구버전 포맷(번호 6개만) 모두 수용한다.
+        구버전 행은 timestamp 필드를 빈 문자열로 표시한다.
+        """
         try:
             import csv as _csv
+
             if not os.path.exists(self._history_file):
                 return
+            loaded: list[dict] = []
             with open(self._history_file, "r", encoding="utf-8") as f:
                 reader = _csv.reader(f)
-                loaded = []
                 for row in reader:
-                    nums = [int(x) for x in row if x.strip().isdigit()]
-                    if len(nums) == 6:
-                        loaded.append(nums)
+                    if not row:
+                        continue
+                    first = row[0].strip() if row else ""
+                    if first.isdigit():
+                        # 구버전: 숫자 6개만 있는 행
+                        nums = [int(x) for x in row if x.strip().isdigit()]
+                        if len(nums) == 6:
+                            loaded.append({"timestamp": "", "numbers": nums})
+                    else:
+                        # 신버전: timestamp + 숫자 6개
+                        nums = [int(x) for x in row[1:] if x.strip().isdigit()]
+                        if len(nums) == 6:
+                            loaded.append({"timestamp": first, "numbers": nums})
             self._history = loaded[: config.HISTORY_MAX]
             self._refresh_history()
         except Exception:
             pass
 
     def _refresh_history(self) -> None:
-        """히스토리 컨테이너를 현재 _history 목록으로 다시 그린다."""
+        """히스토리 컨테이너를 현재 _history 목록으로 다시 그린다.
+
+        각 행은 좌측에 생성 일시(2줄: 날짜/시각), 우측에 번호 공 6개로 배치한다.
+        """
         if self._history_container is None:
             return
 
@@ -650,7 +1089,7 @@ class LottoApp(ctk.CTk):
             widget.destroy()
         self._history_rows = []
 
-        for row_nums in self._history:
+        for entry in self._history:
             row_frame = ctk.CTkFrame(
                 self._history_container,
                 fg_color=config.UI_CARD2_COLOR,
@@ -659,10 +1098,27 @@ class LottoApp(ctk.CTk):
             row_frame.pack(fill="x", pady=3)
             self._history_rows.append(row_frame)
 
-            balls_inner = ctk.CTkFrame(row_frame, fg_color="transparent")
-            balls_inner.pack(padx=8, pady=4)
+            ts = entry.get("timestamp", "")
+            if ts and " " in ts:
+                date_part, time_part = ts.split(" ", 1)
+            else:
+                date_part, time_part = ts, ""
 
-            for num in row_nums:
+            time_label = ctk.CTkLabel(
+                row_frame,
+                text=f"{date_part}\n{time_part}" if date_part else "—",
+                font=(config.UI_FONT_FAMILY, config.UI_FONT_SIZE - 1),
+                text_color=config.UI_SUB_FG_COLOR,
+                justify="left",
+                width=95,
+                anchor="w",
+            )
+            time_label.pack(side="left", padx=(10, 6), pady=4)
+
+            balls_inner = ctk.CTkFrame(row_frame, fg_color="transparent")
+            balls_inner.pack(side="left", padx=(0, 8), pady=4)
+
+            for num in entry["numbers"]:
                 ball = LottoBall(
                     balls_inner,
                     num=num,
@@ -737,6 +1193,20 @@ class LottoApp(ctk.CTk):
         if self._auto_btn:
             self._auto_btn.configure(state=state)
 
+    def bring_to_front(self) -> None:
+        """최소화되거나 다른 창에 가려진 앱 창을 화면 맨 앞으로 올린다.
+
+        반드시 메인(GUI) 스레드에서 호출해야 한다
+        (다른 스레드에서는 ``self.after(0, app.bring_to_front)`` 사용).
+        """
+        self.deiconify()
+        self.lift()
+        # Windows 에서 lift 만으로는 앞으로 오지 않는 경우가 있어
+        # topmost 를 잠깐 켰다가 끄는 방식으로 강제한다.
+        self.attributes("-topmost", True)
+        self.after(200, lambda: self.attributes("-topmost", False))
+        self.focus_force()
+
 
 # ---------------------------------------------------------------------------
 # 진입점
@@ -744,9 +1214,21 @@ class LottoApp(ctk.CTk):
 
 
 def main() -> None:
-    """앱을 실행한다."""
+    """앱을 실행한다.
+
+    이미 실행 중인 인스턴스가 있으면 그 창을 앞으로 올리고
+    새 창을 띄우지 않은 채 종료한다.
+    """
+    guard = SingleInstanceGuard(config.SINGLE_INSTANCE_PORT)
+    if not guard.acquire():
+        # 기존 인스턴스가 SHOW 신호를 받아 창을 앞으로 올린다.
+        return
     app = LottoApp()
-    app.mainloop()
+    guard.start_listener(lambda: app.after(0, app.bring_to_front))
+    try:
+        app.mainloop()
+    finally:
+        guard.release()
 
 
 if __name__ == "__main__":

@@ -35,12 +35,30 @@ class LottoConfig:
     data_dir_path: str = "data"  # 데이터 저장 디렉토리
     data_file_name: str = "lotto_history.csv"  # 역대 당첨번호 CSV 파일명
 
+    # 바이어스 설정 (v2.0.0~) - 달 위상 · 날씨 인포메이션
+    # v2.1.0 부터는 가중치 곱셈에서 분리되어 GUI/CLI 표시 전용으로만 사용된다.
+    bias_enabled: bool = True  # 바이어스 정보 수집 on/off (표시용)
+    bias_use_moon: bool = True
+    bias_use_weather: bool = True
+    bias_api_timeout: float = 3.0
+    bias_cache_file_name: str = "bias_cache.json"
+    bias_latitude: float = 37.5665
+    bias_longitude: float = 126.9780
+
+    # 가중치 3축 비율 (v2.2.0) - 합 = 1.0
+    # v2.1.x 의 콜드 보정(최근 N 회차 미출현 번호 부스트)은 도박사의 오류이며
+    # 적중률에 효과가 없음이 백테스트로 확인되어 v2.2.0 에서 제거되었다.
+    weight_uniform: float = 0.20  # 균등 베이스
+    weight_frequency: float = 0.40  # 전체 출현 빈도
+    weight_recency: float = 0.40  # 최근 회차 가중치
+
 
 # --- GUI 앱 설정 ---
 APP_TITLE: str = "Lotto 번호 추천기"
-APP_VERSION: str = "1.0.0"
-APP_WIDTH: int = 520
-APP_HEIGHT: int = 780
+APP_VERSION: str = "2.2.1"
+APP_WIDTH: int = 540  # 스크롤바 공간 포함
+APP_HEIGHT: int = 980  # 초기 폴백 높이 — 실제 표시는 _autofit_window 가 콘텐츠에 맞춤
+SINGLE_INSTANCE_PORT: int = 47645  # 중복 실행 방지용 localhost 잠금 포트
 
 # --- customtkinter 테마 ---
 CTK_APPEARANCE: str = "dark"
@@ -71,19 +89,32 @@ UI_DANGER_COLOR: str = "#F85149"
 
 # --- 로또 공 색상 (실제 로또와 동일) ---
 BALL_COLORS: dict = {
-    "orange": {"range": (1,  10), "bg": "#FF8C00", "fg": "#FFFFFF"},
-    "blue":   {"range": (11, 20), "bg": "#1565C0", "fg": "#FFFFFF"},
-    "red":    {"range": (21, 30), "bg": "#C62828", "fg": "#FFFFFF"},
-    "gray":   {"range": (31, 40), "bg": "#9E9E9E", "fg": "#000000"},
-    "green":  {"range": (41, 45), "bg": "#2E7D32", "fg": "#FFFFFF"},
+    "orange": {"range": (1, 10), "bg": "#FF8C00", "fg": "#FFFFFF"},
+    "blue": {"range": (11, 20), "bg": "#1565C0", "fg": "#FFFFFF"},
+    "red": {"range": (21, 30), "bg": "#C62828", "fg": "#FFFFFF"},
+    "gray": {"range": (31, 40), "bg": "#9E9E9E", "fg": "#000000"},
+    "green": {"range": (41, 45), "bg": "#2E7D32", "fg": "#FFFFFF"},
 }
+
+# --- 온도 색상 스톱 (v2.0.0) — 섭씨 기온별 텍스트 색상 (선형 보간) ---
+# 차가움(파랑) → 뜨거움(빨강) 으로 자연스럽게 그라디언트. 다크 배경 위에서 잘 보이도록
+# 밝은 톤으로 조정한 값들을 사용한다.
+TEMP_COLOR_STOPS: list = [
+    (-20.0, "#7BB3FF"),  # 극한 한파 - 밝은 하늘파랑
+    (-5.0, "#5DADFF"),  # 한파 - 시원한 파랑
+    (5.0, "#5ED3F4"),  # 쌀쌀 - 옅은 청록
+    (15.0, "#6EE7A1"),  # 선선 - 연녹색
+    (22.0, "#F5D76E"),  # 쾌적~온화 - 밝은 노랑
+    (30.0, "#FFA94D"),  # 더움 - 주황
+    (38.0, "#FF6B5B"),  # 폭염 - 진한 산호빛 빨강
+]
 
 # --- 레이아웃 치수 ---
 CORNER_RADIUS: int = 16
 CARD_CORNER_RADIUS: int = 12
-BALL_SIZE_SMALL: int = 40      # 가중치 상위 번호 공 지름
-BALL_SIZE_LARGE: int = 56      # 결과 공 지름
-BALL_SIZE_HISTORY: int = 36    # 히스토리 공 지름
+BALL_SIZE_SMALL: int = 40  # 가중치 상위 번호 공 지름
+BALL_SIZE_LARGE: int = 56  # 결과 공 지름
+BALL_SIZE_HISTORY: int = 36  # 히스토리 공 지름
 CARD_PADX: int = 16
 SECTION_PADY: int = 6
 HISTORY_MAX: int = 5
